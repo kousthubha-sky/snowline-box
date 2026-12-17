@@ -1,0 +1,115 @@
+"""Snowline Box: an offline chapter tutor served to phones over the laptop's Wi-Fi."""
+
+import logging
+import os
+import re
+import socket
+from pathlib import Path
+from typing import Annotated
+
+import ollama
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, StringConstraints
+from strands import Agent
+from strands.models.ollama import OllamaModel
+
+ROOT = Path(__file__).parent
+MODEL_ID = os.getenv("SNOWLINE_MODEL", "llama3.2:3b")
+# Not OLLAMA_HOST: Ollama itself reads that name, often as a bind address with no scheme.
+OLLAMA_URL = os.getenv("SNOWLINE_OLLAMA_HOST", "http://localhost:11434")
+NOT_IN_CHAPTER = "That's not in this chapter."
+SYSTEM_PROMPT = (
+    "You are a friendly tutor for a 12-year-old. "
+    "Answer in 2 to 4 short, simple sentences, using only the chapter text you are given. "
+    "Do not use anything you know from outside that text. "
+    f"If the answer is not in the text, reply exactly: {NOT_IN_CHAPTER}"
+)
+STOPWORDS = set(
+    "a about an and are as at be by can could did do does for from had has have how i if in into "
+    "is it its me my of on or our should so tell than that the their them then there these they "
+    "this to was we were what when where which who whom why will with would you your".split()
+)
+log = logging.getLogger("uvicorn.error")
+
+
+def terms(text: str) -> set[str]:
+    # ponytail: crude plural folding, swap in a real stemmer if kids' wording misses paragraphs
+    words = re.findall(r"[a-z0-9]+", text.lower())
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words if w not in STOPWORDS}
+
+
+PARAGRAPHS = [
+    p.strip()
+    for p in re.split(r"\n\s*\n", (ROOT / "content" / "chapter.txt").read_text(encoding="utf-8"))
+    if p.strip()
+]
+PARAGRAPH_TERMS = [terms(p) for p in PARAGRAPHS]
+
+
+def top_paragraphs(question: str, k: int = 3) -> list[int]:
+    """1-based numbers of the k paragraphs sharing the most words with the question, in chapter order."""
+    # ponytail: raw overlap count, weight words by rarity (IDF) if common words drown out the right paragraph
+    q = terms(question)
+    scored = [(len(q & t), n) for n, t in enumerate(PARAGRAPH_TERMS, 1)]
+    best = sorted((s for s in scored if s[0]), key=lambda s: (-s[0], s[1]))[:k]
+    return sorted(n for _, n in best)
+
+
+MODEL = OllamaModel(OLLAMA_URL, model_id=MODEL_ID, temperature=0.2, max_tokens=200, keep_alive="30m")
+app = FastAPI(title="Snowline Box")
+
+
+class Question(BaseModel):
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+@app.get("/")
+def index():
+    return FileResponse(ROOT / "static" / "index.html")
+
+
+@app.post("/ask")
+async def ask(body: Question):
+    used = top_paragraphs(body.question)
+    if not used:
+        return {"answer": NOT_IN_CHAPTER, "paragraphs": []}
+    context = "\n\n".join(f"[Paragraph {n}] {PARAGRAPHS[n - 1]}" for n in used)
+    # A fresh agent per question, so one kid's chat never leaks into the next.
+    agent = Agent(model=MODEL, system_prompt=SYSTEM_PROMPT, callback_handler=None)
+    try:
+        result = await agent.invoke_async(f"Chapter text:\n{context}\n\nQuestion: {body.question}")
+    except Exception as e:
+        log.exception("Model call failed")
+        raise HTTPException(503, "The tutor isn't answering right now. Ask the teacher to check Ollama.") from e
+    answer = str(result).strip()
+    if not answer or "not in this chapter" in answer.lower():
+        return {"answer": NOT_IN_CHAPTER, "paragraphs": []}
+    return {"answer": answer, "paragraphs": used}
+
+
+@app.get("/health")
+async def health():
+    try:
+        listed = await ollama.AsyncClient(host=OLLAMA_URL).list()
+    except Exception as e:
+        raise HTTPException(503, f"Ollama is not reachable at {OLLAMA_URL}") from e
+    pulled = any(m.model in (MODEL_ID, f"{MODEL_ID}:latest") for m in listed.models)
+    return {"ollama": "reachable", "model": MODEL_ID, "model_pulled": pulled, "paragraphs": len(PARAGRAPHS)}
+
+
+def lan_ips() -> list[str]:
+    found = {info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)}
+    return sorted(ip for ip in found if not ip.startswith("127."))
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    print(f"Snowline Box: {MODEL_ID}, {len(PARAGRAPHS)} paragraphs loaded")
+    ips = lan_ips()
+    for ip in ips:
+        print(f"  On a phone on the same Wi-Fi, open  http://{ip}:8000")
+    if not ips:
+        print("  No network found. Turn on Mobile hotspot, then restart this.")
+    uvicorn.run(app, host="0.0.0.0", port=8000)

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1559a8">
+<title>Snowline Box</title>
+<style>
+  :root { --ink: #13233a; --muted: #55667b; --line: #d3dce8; --accent: #1559a8; --bg: #eef3f8; }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 18px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 40rem; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { margin: 0; font-size: 1.6rem; line-height: 1.2; }
+  .sub { margin: 4px 0 24px; color: var(--muted); }
+  label { display: block; margin-bottom: 8px; font-weight: 600; }
+  textarea { display: block; width: 100%; min-height: 7rem; padding: 14px; border: 2px solid var(--line); border-radius: 12px; background: #fff; color: inherit; font: inherit; resize: vertical; }
+  textarea:focus { outline: 3px solid rgba(21, 89, 168, .25); border-color: var(--accent); }
+  button { display: block; width: 100%; min-height: 56px; margin-top: 12px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font: inherit; font-size: 1.25rem; font-weight: 700; }
+  button:focus-visible { outline: 3px solid #0b2f5c; outline-offset: 2px; }
+  button:disabled { opacity: .65; }
+  #out:empty { display: none; }
+  #out { margin-top: 24px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+  #out.err { border-color: #e2b3b3; background: #fff5f5; }
+  #out p { margin: 0; }
+  .src { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: .95rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Snowline Box</h1>
+  <p class="sub">Ask a question about today's chapter.</p>
+  <form id="f">
+    <label for="q">Your question</label>
+    <textarea id="q" maxlength="500" required placeholder="Why are leaves green?"></textarea>
+    <button id="ask" type="submit">Ask</button>
+  </form>
+  <div id="out" aria-live="polite"></div>
+</main>
+<script>
+  var form = document.getElementById('f'), q = document.getElementById('q');
+  var btn = document.getElementById('ask'), out = document.getElementById('out');
+
+  function show(text, paragraphs, isError) {
+    out.className = isError ? 'err' : '';
+    out.innerHTML = '';
+    var p = document.createElement('p');
+    p.textContent = text;
+    out.appendChild(p);
+    if (paragraphs && paragraphs.length) {
+      var src = document.createElement('div');
+      src.className = 'src';
+      paragraphs.forEach(function (n) {
+        var line = document.createElement('div');
+        line.textContent = 'From the chapter, paragraph ' + n;
+        src.appendChild(line);
+      });
+      out.appendChild(src);
+    }
+  }
+
+  form.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    var question = q.value.trim();
+    if (!question) { q.value = ''; q.focus(); return; }
+    btn.disabled = true;
+    btn.textContent = 'Thinking…';
+    show('Thinking… an answer can take up to a minute.');
+    var msg = "Can't reach Snowline Box. Check you're on its Wi-Fi and try again.";
+    try {
+      var r = await fetch('/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: question })
+      });
+      var data = await r.json().catch(function () { return {}; });
+      if (r.ok) { show(data.answer, data.paragraphs); return; }
+      msg = typeof data.detail === 'string' ? data.detail : 'Something went wrong. Please try again.';
+    } catch (err) {
+      // network failure: keep the Wi-Fi message
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Ask';
+    }
+    show(msg, null, true);
+  });
+</script>
+</body>
+</html>
