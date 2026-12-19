@@ -1,9 +1,13 @@
 """Snowline Box: an offline chapter tutor served to phones over the laptop's Wi-Fi."""
 
+import asyncio
+import itertools
 import logging
 import os
 import re
 import socket
+import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
@@ -57,7 +61,62 @@ def top_paragraphs(question: str, k: int = 3) -> list[int]:
 
 
 MODEL = OllamaModel(OLLAMA_URL, model_id=MODEL_ID, temperature=0.2, max_tokens=200, keep_alive="30m")
-app = FastAPI(title="Snowline Box")
+
+
+async def answer(question: str) -> tuple[str, list[int]]:
+    used = top_paragraphs(question)
+    if not used:
+        return NOT_IN_CHAPTER, []
+    context = "\n\n".join(f"[Paragraph {n}] {PARAGRAPHS[n - 1]}" for n in used)
+    # A fresh agent per question, so one kid's chat never leaks into the next.
+    agent = Agent(model=MODEL, system_prompt=SYSTEM_PROMPT, callback_handler=None)
+    result = await agent.invoke_async(f"Chapter text:\n{context}\n\nQuestion: {question}")
+    text = str(result).strip()
+    if not text or "not in this chapter" in text.lower():
+        return NOT_IN_CHAPTER, []
+    return text, used
+
+
+# One worker drains the queue, so the laptop runs one model call at a time.
+QUEUE: asyncio.Queue[str] = asyncio.Queue()
+JOBS: dict[str, dict] = {}
+SEQ = itertools.count(1)
+started = 0  # seq of the job the worker picked up last; a queued job's place in line is seq - started
+
+
+async def worker():
+    global started
+    while True:
+        job = JOBS[await QUEUE.get()]
+        started = job["seq"]
+        job["status"] = "thinking"
+        try:
+            job["answer"], job["paragraphs"] = await answer(job["question"])
+            job["status"] = "done"
+        except Exception:
+            log.exception("Model call failed")
+            job["status"] = "error"
+
+
+def view(job: dict) -> dict:
+    status = job["status"]
+    if status == "queued":
+        return {"status": status, "position": job["seq"] - started}
+    if status == "done":
+        return {"status": status, "answer": job["answer"], "paragraphs": job["paragraphs"]}
+    if status == "error":
+        return {"status": status, "detail": "The tutor isn't answering right now. Ask the teacher to check Ollama."}
+    return {"status": status}
+
+
+@asynccontextmanager
+async def lifespan(_):
+    task = asyncio.create_task(worker())
+    yield
+    task.cancel()
+
+
+app = FastAPI(title="Snowline Box", lifespan=lifespan)
 
 
 class Question(BaseModel):
@@ -71,21 +130,21 @@ def index():
 
 @app.post("/ask")
 async def ask(body: Question):
-    used = top_paragraphs(body.question)
-    if not used:
-        return {"answer": NOT_IN_CHAPTER, "paragraphs": []}
-    context = "\n\n".join(f"[Paragraph {n}] {PARAGRAPHS[n - 1]}" for n in used)
-    # A fresh agent per question, so one kid's chat never leaks into the next.
-    agent = Agent(model=MODEL, system_prompt=SYSTEM_PROMPT, callback_handler=None)
-    try:
-        result = await agent.invoke_async(f"Chapter text:\n{context}\n\nQuestion: {body.question}")
-    except Exception as e:
-        log.exception("Model call failed")
-        raise HTTPException(503, "The tutor isn't answering right now. Ask the teacher to check Ollama.") from e
-    answer = str(result).strip()
-    if not answer or "not in this chapter" in answer.lower():
-        return {"answer": NOT_IN_CHAPTER, "paragraphs": []}
-    return {"answer": answer, "paragraphs": used}
+    job_id = uuid.uuid4().hex
+    JOBS[job_id] = {"seq": next(SEQ), "status": "queued", "question": body.question}
+    QUEUE.put_nowait(job_id)
+    return {"id": job_id, **view(JOBS[job_id])}
+
+
+@app.get("/ask/{job_id}")
+async def poll(job_id: str):
+    job = JOBS.get(job_id)
+    if job is None:
+        raise HTTPException(404, "That question got lost. Please ask again.")
+    if job["status"] in ("done", "error"):
+        # ponytail: a job whose phone never comes back stays in memory until restart; fine for one classroom
+        del JOBS[job_id]
+    return view(job)
 
 
 @app.get("/health")

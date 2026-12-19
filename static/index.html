@@ -59,30 +59,48 @@
     }
   }
 
+  var OFFLINE = "Can't reach Snowline Box. Check you're on its Wi-Fi and try again.";
+
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  async function api(url, options) {
+    var r;
+    try { r = await fetch(url, options); } catch (e) { throw new Error(OFFLINE); }
+    var data = await r.json().catch(function () { return {}; });
+    if (!r.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Something went wrong. Please try again.');
+    return data;
+  }
+
   form.addEventListener('submit', async function (e) {
     e.preventDefault();
     var question = q.value.trim();
     if (!question) { q.value = ''; q.focus(); return; }
     btn.disabled = true;
-    btn.textContent = 'Thinking…';
-    show('Thinking… an answer can take up to a minute.');
-    var msg = "Can't reach Snowline Box. Check you're on its Wi-Fi and try again.";
+    btn.textContent = 'Asking…';
     try {
-      var r = await fetch('/ask', {
+      var job = await api('/ask', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question: question })
       });
-      var data = await r.json().catch(function () { return {}; });
-      if (r.ok) { show(data.answer, data.paragraphs); return; }
-      msg = typeof data.detail === 'string' ? data.detail : 'Something went wrong. Please try again.';
+      var id = job.id, last = '', misses = 0;
+      while (job.status === 'queued' || job.status === 'thinking') {
+        var msg = job.status === 'queued'
+          ? "You're number " + job.position + ' in line.'
+          : 'Thinking… an answer can take up to a minute.';
+        if (msg !== last) { show(msg); last = msg; }  // don't make screen readers repeat it every poll
+        await sleep(1500);
+        try { job = await api('/ask/' + id); misses = 0; }
+        catch (err) { if (err.message !== OFFLINE || ++misses > 5) throw err; }  // ride out Wi-Fi blips
+      }
+      if (job.status === 'error') throw new Error(job.detail);
+      show(job.answer, job.paragraphs);
     } catch (err) {
-      // network failure: keep the Wi-Fi message
+      show(err.message, null, true);
     } finally {
       btn.disabled = false;
       btn.textContent = 'Ask';
     }
-    show(msg, null, true);
   });
 </script>
 </body>
