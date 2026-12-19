@@ -50,6 +50,7 @@ async def queue_check():
     assert [r["question"] for r in rows] == ["one", "three"], rows
     assert rows[0]["device"] == "Asha" and rows[0]["synced"] == 0, rows[0]
     assert json.loads(rows[0]["paragraphs"]) == [1] and rows[0]["asked_at"].endswith("+00:00"), rows[0]
+    assert [r["question"] for r in await app.recent()] == ["three", "one"]  # newest first
 
 
 asyncio.run(queue_check())

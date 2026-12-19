@@ -28,6 +28,12 @@
   #out { margin-top: 24px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
   #out.err { border-color: #e2b3b3; background: #fff5f5; }
   #out p { margin: 0; }
+  h2 { margin: 36px 0 4px; font-size: 1.15rem; }
+  #recentList { margin: 0; padding: 0; list-style: none; }
+  #recentList li { border-bottom: 1px solid var(--line); }
+  #recentList summary { padding: 12px 0; cursor: pointer; }
+  #recentList p { margin: 0 0 12px; }
+  .meta { display: block; color: var(--muted); font-size: .9rem; }
   .src { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: .95rem; }
 </style>
 </head>
@@ -49,6 +55,10 @@
     </form>
     <div id="out" aria-live="polite"></div>
   </div>
+  <section id="recent" hidden>
+    <h2>Recent questions</h2>
+    <ul id="recentList"></ul>
+  </section>
 </main>
 <script>
   var form = document.getElementById('f'), q = document.getElementById('q');
@@ -111,6 +121,30 @@
     return data;
   }
 
+  var recentBox = document.getElementById('recent'), recentList = document.getElementById('recentList');
+
+  async function loadRecent() {
+    var rows;
+    try { rows = await api('/recent'); } catch (e) { return; }
+    recentList.innerHTML = '';
+    rows.forEach(function (row) {
+      var li = document.createElement('li'), details = document.createElement('details');
+      var summary = document.createElement('summary'), meta = document.createElement('span');
+      var answer = document.createElement('p');
+      summary.textContent = row.question;
+      meta.className = 'meta';
+      meta.textContent = row.device + ' · ' + new Date(row.asked_at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+      summary.appendChild(meta);
+      answer.textContent = row.answer;
+      details.appendChild(summary);
+      details.appendChild(answer);
+      li.appendChild(details);
+      recentList.appendChild(li);
+    });
+    recentBox.hidden = !rows.length;
+  }
+  loadRecent();
+
   form.addEventListener('submit', async function (e) {
     e.preventDefault();
     var question = q.value.trim();
@@ -135,6 +169,7 @@
       }
       if (job.status === 'error') throw new Error(job.detail);
       show(job.answer, job.paragraphs);
+      loadRecent();
     } catch (err) {
       show(err.message, null, true);
     } finally {

@@ -189,6 +189,15 @@ async def poll(job_id: str):
     return view(job)
 
 
+@app.get("/recent")
+async def recent():
+    with closing(db()) as con:
+        rows = con.execute(
+            "SELECT device, question, answer, asked_at FROM outbox ORDER BY id DESC LIMIT 10"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 @app.get("/health")
 async def health():
     try:
