@@ -3,3 +3,6 @@ venv/
 __pycache__/
 .env
 *.db
+.aws-sam/
+# sam deploy --guided can save parameter values here; keep secrets out of git
+samconfig.toml

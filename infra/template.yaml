@@ -1,0 +1,111 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Snowline Box cloud side. The laptop pushes its outbox to POST /sync when it has internet;
+  the teacher reads the questions at GET / (page) and GET /questions (data).
+
+Parameters:
+  SyncSecret:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+    Description: Shared secret the laptop sends in the x-snowline-key header to POST /sync.
+  TeacherKey:
+    Type: String
+    NoEcho: true
+    MinLength: 8
+    Description: Key the teacher types once on the teacher page to read questions.
+
+Resources:
+  QuestionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: device
+          AttributeType: S
+        - AttributeName: asked_at
+          AttributeType: S
+      KeySchema:
+        - AttributeName: device
+          KeyType: HASH
+        - AttributeName: asked_at
+          KeyType: RANGE
+
+  BatchesBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      # Every route needs a key, but rejected calls still cost a Lambda run; this caps the bill.
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+
+  SyncFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: function/
+      Handler: handler.handler
+      Runtime: python3.13
+      Architectures: [arm64]
+      MemorySize: 128
+      Timeout: 15
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref QuestionsTable
+          BUCKET_NAME: !Ref BatchesBucket
+          # ponytail: secrets as env vars, move to SSM SecureString if more people get console access
+          SYNC_SECRET: !Ref SyncSecret
+          TEACHER_KEY: !Ref TeacherKey
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref QuestionsTable
+        - DynamoDBWritePolicy:
+            TableName: !Ref QuestionsTable
+        - S3WritePolicy:
+            BucketName: !Ref BatchesBucket
+      Events:
+        Sync:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /sync
+            Method: POST
+        Questions:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /questions
+            Method: GET
+        TeacherPage:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /
+            Method: GET
+
+  SyncFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${SyncFunction}
+      RetentionInDays: 7
+
+Outputs:
+  ApiUrl:
+    Description: Set this as SNOWLINE_SYNC_URL on the laptop.
+    Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com
+  TeacherPage:
+    Description: Open this to see what the kids asked.
+    Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/
+  QuestionsTableName:
+    Value: !Ref QuestionsTable
+  BatchesBucketName:
+    Value: !Ref BatchesBucket
