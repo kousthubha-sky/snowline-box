@@ -6,3 +6,4 @@ __pycache__/
 .aws-sam/
 # sam deploy --guided can save parameter values here; keep secrets out of git
 samconfig.toml
+secrets.ps1
