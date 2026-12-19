@@ -1,16 +1,18 @@
-# Snowline Box: an offline tutor for snowed-in kids
+# Snowline Box: an offline tutor for snowed-in students
 
 ## Problem
 
-In snowbound mountain areas, schools close for weeks every winter.
-Many kids are home with no reliable internet, so online learning tools don't reach them.
-A homework question waits until school reopens, and the teacher never learns where the class got stuck.
+In snowbound and remote areas, the internet can go down for days or weeks every winter.
+Students are stuck with no reliable connection, so online learning tools don't reach them.
+A homework question waits until the internet or the school is back, and the teacher never learns where the class got stuck.
+I built it for high schoolers because they usually have phones, and many schools let them use them on campus.
 
 ## What I built
 
-Snowline Box turns one laptop into an offline tutor for one textbook chapter.
+Snowline Box turns one laptop into an offline tutor for one high-school textbook chapter.
 The laptop runs a small AI model and shares its own Wi-Fi.
-Kids join on any phone and ask questions in a web page.
+Students join on any phone and ask questions in a web page.
+It works wherever students gather with no internet, such as a school, a hostel or a community room.
 Each answer is short, uses only the chapter, and says which paragraph it came from.
 Every answered question is saved, and when the laptop gets internet again they go to AWS, where the teacher sees what the class asked.
 
@@ -20,11 +22,12 @@ Every answered question is saved, and when the laptop gets internet again they g
 
 ```mermaid
 flowchart LR
-    phones["Kids' phones"] -- "local Wi-Fi, no internet" --> box
+    phones["Students' phones"] -- "local Wi-Fi, no internet" --> box
     subgraph laptop["Laptop, offline"]
         box["FastAPI + queue"] --> agent["Strands Agents + Ollama"]
         box --> outbox[("SQLite outbox")]
     end
+    agent -. "or on the school network" .-> campus["Campus GPU desktop: Ollama, bigger model"]
     outbox -- "when online" --> api["API Gateway"] --> fn["Lambda"]
     fn --> table[("DynamoDB")]
     fn --> bucket[("S3")]
@@ -32,13 +35,32 @@ flowchart LR
 ```
 
 - Each question picks the 3 chapter paragraphs that share the most words with it.
-- A Strands Agents agent running llama3.2:3b in Ollama answers from only those paragraphs, in 2 to 4 sentences for a 12-year-old.
+- A Strands Agents agent running llama3.2:3b in Ollama answers from only those paragraphs, in 2 to 4 sentences for a high school student.
   A question the chapter doesn't cover gets "That's not in this chapter."
+- The phone page shows which model is answering (`Tutor: <model>`).
 - A queue runs one model call at a time, so a normal laptop copes, and each phone sees "You're number N in line."
   I tested it with 3 questions sent at the same moment.
-- Every answer goes into a SQLite outbox with the kid's nickname, the paragraphs used and the time.
+- Every answer goes into a SQLite outbox with the student's nickname, the paragraphs used and the time.
 - Every 60 seconds the box pushes unsynced rows to AWS, 50 at a time, marking them synced only after AWS accepts them.
   The phone page shows Online or Offline and "Last synced".
+
+## Scales with the hardware
+
+The software is the same on every box, and the model is one setting.
+A bigger machine just runs a bigger model.
+A school can run Ollama on a GPU desktop on the school network and point the box at it with two existing settings, `SNOWLINE_OLLAMA_HOST` and `SNOWLINE_MODEL`.
+Questions still never leave the building.
+
+| Box | Model | Answer time |
+| --- | --- | --- |
+| 16 GB laptop, 4 GB GPU (our demo) | `llama3.2:3b` | about 2 seconds |
+| Same laptop (our demo) | `qwen3.5:9b` | about 12 seconds, fuller answers |
+| Desktop with an 8 GB+ GPU | `llama3.1:8b` | not tested yet |
+| Desktop with a 16 GB+ GPU | `qwen2.5:14b` | not tested yet |
+
+The demo switches between the two laptop models with one setting, and the phone page shows which one is answering.
+The 9B model is slow on the laptop because most of it runs on the CPU.
+A desktop GPU with enough memory keeps the whole model on the GPU.
 
 ## Where AWS fits
 
@@ -54,9 +76,11 @@ Everything is pay-per-use, so a classroom costs a few cents a month.
 
 ## What's next
 
-- More chapters, added by teachers.
+- Test the campus box on a real GPU desktop with 8B to 14B models, for harder subjects and college courses.
+- Teachers upload chapters on the AWS page, and the box downloads them the next time it is online.
+- More chapters and subjects, with students picking the chapter.
 - Local languages.
-- A Raspberry Pi box instead of a laptop.
+- A Raspberry Pi box for the smallest schools.
 - Practice quizzes built from the chapter.
 
 ## AI tools used

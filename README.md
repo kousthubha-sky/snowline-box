@@ -1,9 +1,10 @@
 # Snowline Box
 
-An offline tutor for kids who are snowed in with no internet.
+An offline tutor for high school students who are snowed in with no internet.
 A Windows laptop runs a small local model and serves a web page over its own Wi-Fi hotspot.
-Kids join that Wi-Fi on any phone, ask a question about one textbook chapter, and get a short answer that says which paragraph it came from.
-Every question is kept on the laptop, and when the internet comes back it is pushed to AWS so the teacher can see what the kids asked.
+Students join that Wi-Fi on any phone, ask a question about one textbook chapter, and get a short answer that says which paragraph it came from.
+It works wherever students gather with no internet, such as a school, a hostel or a community room.
+Every question is kept on the laptop, and when the internet comes back it is pushed to AWS so the teacher can see what the students asked.
 
 Built for Winter Hacks 2026 (WeMakeDevs x AWS).
 
@@ -11,12 +12,14 @@ Built for Winter Hacks 2026 (WeMakeDevs x AWS).
 
 ```mermaid
 flowchart LR
-    phones["Kids' phones"] -- "hotspot Wi-Fi, no internet" --> box
+    phones["Students' phones"] -- "hotspot Wi-Fi, no internet" --> box
 
     subgraph laptop["Laptop: works fully offline"]
         box["FastAPI + question queue"] --> agent["Strands Agents"] --> model["Ollama: llama3.2:3b"]
         box --> outbox[("SQLite outbox")]
     end
+
+    agent -. "or on the school network" .-> campus["Campus GPU desktop: Ollama, bigger model"]
 
     outbox -- "every 60s, when online" --> api
 
@@ -33,13 +36,15 @@ On the laptop (`app.py`):
 
 - `content/chapter.txt` is split into paragraphs on blank lines.
 - For each question, the 3 paragraphs that share the most words with it are picked (plain keyword overlap, no embeddings).
-- A [Strands Agents](https://strandsagents.com) agent with the Ollama model provider answers from only those paragraphs, in 2 to 4 short sentences.
+- A [Strands Agents](https://strandsagents.com) agent with the Ollama model provider answers from only those paragraphs, in 2 to 4 short sentences, pitched at a high school student.
   If no paragraph matches, or the model finds no answer, the reply is "That's not in this chapter."
 - Questions go into a queue with one worker, so the laptop runs one model call at a time and each phone sees "You're number N in line".
-- Every answer is saved to a local SQLite outbox (`snowline.db`) with the kid's nickname, the paragraphs used and the time.
+- Every answer is saved to a local SQLite outbox (`snowline.db`) with the student's nickname, the paragraphs used and the time.
 - When `SNOWLINE_SYNC_URL` and `SNOWLINE_SYNC_SECRET` are set, a sync job pushes unsynced rows to AWS every 60 seconds, 50 at a time, and marks them synced only after AWS accepts them.
 - `static/index.html` is the phone page: one file, no CDNs, no external fonts.
   It asks for a nickname once, shows the answer with "From the chapter, paragraph N", the 10 most recent questions, and an Online/Offline badge with "Last synced".
+  It also shows which model is answering (`Tutor: <model>`), so everyone can see it.
+- `GET /status` returns the model name, and the startup line prints the model and the Ollama address.
 
 On AWS (`infra/`):
 
@@ -59,16 +64,8 @@ ollama pull llama3.2:3b
 .venv\Scripts\python app.py
 ```
 
-On startup it prints the addresses to open on a phone, for example `http://192.168.137.1:8000`.
+On startup it prints the model, the Ollama address and the addresses to open on a phone, for example `http://192.168.137.1:8000`.
 The first time, Windows Firewall asks about Python: allow it on **private networks only**.
-
-On a laptop with 8 GB RAM, use a smaller model:
-
-```powershell
-ollama pull qwen2.5:1.5b
-$env:SNOWLINE_MODEL = "qwen2.5:1.5b"
-.venv\Scripts\python app.py
-```
 
 ### Phones on the laptop's Wi-Fi
 
@@ -76,17 +73,88 @@ $env:SNOWLINE_MODEL = "qwen2.5:1.5b"
 2. Phones join that hotspot.
 3. Start the box, then open the address it prints on the phone (usually `http://192.168.137.1:8000`).
 
-If Windows won't start the hotspot without internet, turn on a spare phone's hotspot with mobile data off, connect the laptop and the kids' phones to it, and open the laptop's IPv4 address from `ipconfig`.
+If Windows won't start the hotspot without internet, turn on a spare phone's hotspot with mobile data off, connect the laptop and the students' phones to it, and open the laptop's IPv4 address from `ipconfig`.
 
 ### Settings
 
 | Environment variable | Default | What it does |
 | --- | --- | --- |
 | `SNOWLINE_MODEL` | `llama3.2:3b` | Ollama model to answer with |
-| `SNOWLINE_OLLAMA_HOST` | `http://localhost:11434` | Where Ollama runs |
+| `SNOWLINE_OLLAMA_HOST` | `http://localhost:11434` | Where Ollama runs: this laptop, or a GPU desktop on the school network |
 | `SNOWLINE_DB` | `snowline.db` next to `app.py` | The local outbox |
 | `SNOWLINE_SYNC_URL` | not set (sync off) | `ApiUrl` from `sam deploy` |
 | `SNOWLINE_SYNC_SECRET` | not set (sync off) | The `SyncSecret` you chose at deploy |
+
+## Pick a model for the box
+
+It is the same software on every box, and the model is one setting.
+
+| Box | Model | Ollama tag | Download |
+| --- | --- | --- | --- |
+| Laptop, 8 GB RAM | Qwen2.5 1.5B | `qwen2.5:1.5b` | about 1 GB |
+| Laptop, 16 GB RAM (our demo) | Llama 3.2 3B | `llama3.2:3b` | about 2 GB |
+| Laptop, 16 GB RAM + 4 GB GPU (our demo) | Qwen3.5 9B | `qwen3.5:9b` | about 6.6 GB |
+| Desktop with an 8 GB+ GPU | Llama 3.1 8B | `llama3.1:8b` | about 5 GB |
+| Desktop with a 16 GB+ GPU | Qwen2.5 14B | `qwen2.5:14b` | about 9 GB |
+
+We tested both laptop models on the same laptop (16 GB RAM, RTX 3050 with 4 GB).
+Llama 3.2 3B answers in about 2 seconds.
+Qwen3.5 9B gives fuller answers in about 12 seconds, because most of it runs on the CPU.
+The two desktop rows are not tested yet.
+
+Thinking is turned off for every model, so reasoning models such as Qwen3.5 answer straight away instead of using up their answer length on thinking.
+
+To switch the model, stop the old one first, so the two don't share the GPU:
+
+```powershell
+ollama stop llama3.2:3b
+```
+
+```powershell
+$env:SNOWLINE_MODEL = "qwen3.5:9b"
+```
+
+```powershell
+.venv\Scripts\python app.py
+```
+
+On a laptop with 8 GB RAM, pull and use `qwen2.5:1.5b` the same way.
+
+### Campus box: a bigger model on the school network
+
+A school can run Ollama on a GPU desktop and point the laptop box at it.
+Questions still never leave the building.
+
+1. On the GPU desktop, install Ollama and pull the model:
+
+   ```powershell
+   ollama pull llama3.1:8b
+   ```
+
+2. Make Ollama listen on the network, then quit Ollama from the tray and open it again:
+
+   ```powershell
+   setx OLLAMA_HOST 0.0.0.0
+   ```
+
+3. When Windows Firewall asks, allow it on private networks only.
+4. On the laptop, before starting the box, point it at the desktop:
+
+   ```powershell
+   $env:SNOWLINE_OLLAMA_HOST = "http://<desktop-ip>:11434"
+   ```
+
+   ```powershell
+   $env:SNOWLINE_MODEL = "llama3.1:8b"
+   ```
+
+   ```powershell
+   .venv\Scripts\python app.py
+   ```
+
+The startup line and the phone page show the model.
+
+Ollama has no password, so keep port 11434 on the school network only and never forward it to the internet.
 
 ## Deploy the AWS side (Windows PowerShell)
 
@@ -155,5 +223,5 @@ Both test files run without Ollama or AWS: the model and boto3 are faked.
 
 ## Content credit
 
-`content/chapter.txt` is currently a short sample on nutrition in plants, written for this project for testing.
-Replace it with the real chapter (paragraphs separated by blank lines) and credit its source here.
+`content/chapter.txt` is a high-school chapter on photosynthesis, written for this project.
+It covers the light-dependent reactions, the Calvin cycle, limiting factors, and C4 and CAM plants.

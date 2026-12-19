@@ -34,8 +34,8 @@ SYNC_EVERY = 60  # seconds
 SYNC_BATCH = 50
 NOT_IN_CHAPTER = "That's not in this chapter."
 SYSTEM_PROMPT = (
-    "You are a friendly tutor for a 12-year-old. "
-    "Answer in 2 to 4 short, simple sentences, using only the chapter text you are given. "
+    "You are a friendly tutor for high school students. "
+    "Answer in 2 to 4 short, clear sentences, using only the chapter text you are given. "
     "Do not use anything you know from outside that text. "
     f"If the answer is not in the text, reply exactly: {NOT_IN_CHAPTER}"
 )
@@ -70,7 +70,10 @@ def top_paragraphs(question: str, k: int = 3) -> list[int]:
     return sorted(n for _, n in best)
 
 
-MODEL = OllamaModel(OLLAMA_URL, model_id=MODEL_ID, temperature=0.2, max_tokens=200, keep_alive="30m")
+# think=False: reasoning models (e.g. qwen3.5) otherwise spend the whole max_tokens budget thinking and never answer.
+MODEL = OllamaModel(
+    OLLAMA_URL, model_id=MODEL_ID, temperature=0.2, max_tokens=200, keep_alive="30m", additional_args={"think": False}
+)
 
 
 async def answer(question: str) -> tuple[str, list[int]]:
@@ -258,7 +261,7 @@ async def recent():
 async def sync_status():
     with closing(db()) as con:
         waiting = con.execute("SELECT COUNT(*) FROM outbox WHERE synced = 0").fetchone()[0]
-    return {"online": SYNC["online"], "last_synced": SYNC["last_synced"], "waiting": waiting}
+    return {"online": SYNC["online"], "last_synced": SYNC["last_synced"], "waiting": waiting, "model": MODEL_ID}
 
 
 @app.get("/health")
@@ -279,7 +282,7 @@ def lan_ips() -> list[str]:
 if __name__ == "__main__":
     import uvicorn
 
-    print(f"Snowline Box: {MODEL_ID}, {len(PARAGRAPHS)} paragraphs loaded")
+    print(f"Snowline Box: {MODEL_ID} at {OLLAMA_URL}, {len(PARAGRAPHS)} paragraphs loaded")
     ips = lan_ips()
     for ip in ips:
         print(f"  On a phone on the same Wi-Fi, open  http://{ip}:8000")

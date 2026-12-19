@@ -54,7 +54,7 @@
     <p class="who">Asking as <b id="who"></b><button type="button" class="link" id="change">Change</button></p>
     <form id="f">
       <label for="q">Your question</label>
-      <textarea id="q" maxlength="500" required placeholder="Why are leaves green?"></textarea>
+      <textarea id="q" maxlength="500" required placeholder="Why do cactus stomata open at night?"></textarea>
       <button id="ask" type="submit">Ask</button>
     </form>
     <div id="out" aria-live="polite"></div>
@@ -138,8 +138,10 @@
     try { s = await api('/status'); } catch (e) { return; }
     badge.textContent = s.online ? 'Online' : 'Offline';
     badge.className = s.online ? 'badge on' : 'badge';
-    synced.textContent = 'Last synced: ' + (s.last_synced ? when(s.last_synced) : 'not yet')
-      + (s.waiting ? ' · ' + s.waiting + ' waiting' : '');
+    var parts = ['Last synced: ' + (s.last_synced ? when(s.last_synced) : 'not yet')];
+    if (s.waiting) parts.push(s.waiting + ' waiting');
+    if (s.model) parts.push('Tutor: ' + s.model);
+    synced.textContent = parts.join(' · ');
     statusLine.hidden = false;
   }
   loadStatus();

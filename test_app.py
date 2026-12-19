@@ -80,6 +80,7 @@ async def sync_check():
                           "asked_at": sent[0][0]["asked_at"], "paragraphs": [1]}, sent[0][0]
     status = await app.sync_status()
     assert status["online"] and status["waiting"] == 0 and status["last_synced"], status
+    assert status["model"] == app.MODEL_ID, status
 
     await app.sync_once()
     assert sent[-1] == []  # caught up: an empty batch just checks AWS is reachable

@@ -103,7 +103,7 @@ Outputs:
     Description: Set this as SNOWLINE_SYNC_URL on the laptop.
     Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com
   TeacherPage:
-    Description: Open this to see what the kids asked.
+    Description: Open this to see what students asked.
     Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/
   QuestionsTableName:
     Value: !Ref QuestionsTable
