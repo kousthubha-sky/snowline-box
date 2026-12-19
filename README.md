@@ -136,6 +136,8 @@ $env:SNOWLINE_SYNC_SECRET = "<your SyncSecret>"
 .venv\Scripts\python app.py
 ```
 
+To skip retyping, put those two `$env:` lines in `secrets.ps1` at the repo root (it is in `.gitignore`) and run `. .\secrets.ps1` before starting the box.
+
 The teacher opens the `TeacherPage` URL from the deploy output and types the teacher key once.
 
 To remove everything later, empty the S3 bucket, then run `sam delete` in `infra/`.
