@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 
+import httpx
 import ollama
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
@@ -26,6 +27,11 @@ MODEL_ID = os.getenv("SNOWLINE_MODEL", "llama3.2:3b")
 # Not OLLAMA_HOST: Ollama itself reads that name, often as a bind address with no scheme.
 OLLAMA_URL = os.getenv("SNOWLINE_OLLAMA_HOST", "http://localhost:11434")
 DB_PATH = os.getenv("SNOWLINE_DB", str(ROOT / "snowline.db"))
+# Both come from `sam deploy` (see README). Without them the box just stays offline.
+SYNC_URL = os.getenv("SNOWLINE_SYNC_URL", "").rstrip("/")
+SYNC_SECRET = os.getenv("SNOWLINE_SYNC_SECRET", "")
+SYNC_EVERY = 60  # seconds
+SYNC_BATCH = 50
 NOT_IN_CHAPTER = "That's not in this chapter."
 SYSTEM_PROMPT = (
     "You are a friendly tutor for a 12-year-old. "
@@ -143,12 +149,62 @@ def view(job: dict) -> dict:
     return {"status": status}
 
 
+SYNC = {"online": False, "last_synced": None, "error": None}
+
+
+async def post_batch(records: list[dict]):
+    async with httpx.AsyncClient(timeout=10) as client:
+        r = await client.post(f"{SYNC_URL}/sync", json={"records": records}, headers={"x-snowline-key": SYNC_SECRET})
+        r.raise_for_status()
+
+
+async def sync_once():
+    """Push unsynced outbox rows to AWS in batches until caught up. Raises if AWS can't be reached."""
+    while True:
+        with closing(db()) as con:
+            rows = con.execute(
+                "SELECT id, device, question, answer, paragraphs, asked_at FROM outbox "
+                "WHERE synced = 0 ORDER BY id LIMIT ?",
+                (SYNC_BATCH,),
+            ).fetchall()
+        # An empty batch still goes out: it tells us whether AWS is reachable.
+        records = [
+            {k: r[k] for k in ("device", "question", "answer", "asked_at")} | {"paragraphs": json.loads(r["paragraphs"])}
+            for r in rows
+        ]
+        await post_batch(records)
+        with closing(db()) as con, con:
+            con.executemany("UPDATE outbox SET synced = 1 WHERE id = ?", [(r["id"],) for r in rows])
+        if SYNC["error"]:
+            log.info("Sync to AWS is working again")
+        SYNC.update(online=True, error=None, last_synced=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        if len(rows) < SYNC_BATCH:
+            return
+
+
+async def sync_loop():
+    while True:
+        try:
+            await sync_once()
+        except Exception as e:
+            reason = f"{type(e).__name__}: {e}"
+            if reason != SYNC["error"]:  # once per new problem, not every minute
+                log.warning("Sync to AWS failed, will retry every %ss. %s", SYNC_EVERY, reason)
+            SYNC.update(online=False, error=reason)
+        await asyncio.sleep(SYNC_EVERY)
+
+
 @asynccontextmanager
 async def lifespan(_):
     init_db()
-    task = asyncio.create_task(worker())
+    tasks = [asyncio.create_task(worker())]
+    if SYNC_URL and SYNC_SECRET:
+        tasks.append(asyncio.create_task(sync_loop()))
+    else:
+        log.info("AWS sync is off: set SNOWLINE_SYNC_URL and SNOWLINE_SYNC_SECRET to turn it on")
     yield
-    task.cancel()
+    for task in tasks:
+        task.cancel()
 
 
 app = FastAPI(title="Snowline Box", lifespan=lifespan)
@@ -196,6 +252,13 @@ async def recent():
             "SELECT device, question, answer, asked_at FROM outbox ORDER BY id DESC LIMIT 10"
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+@app.get("/status")
+async def sync_status():
+    with closing(db()) as con:
+        waiting = con.execute("SELECT COUNT(*) FROM outbox WHERE synced = 0").fetchone()[0]
+    return {"online": SYNC["online"], "last_synced": SYNC["last_synced"], "waiting": waiting}
 
 
 @app.get("/health")

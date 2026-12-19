@@ -14,6 +14,9 @@
   h1 { margin: 0; font-size: 1.6rem; line-height: 1.2; }
   .sub { margin: 4px 0 24px; color: var(--muted); }
   [hidden] { display: none !important; }
+  .status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -12px 0 24px; color: var(--muted); font-size: .9rem; }
+  .badge { padding: 2px 10px; border-radius: 999px; background: #e3e8ef; color: #44546a; font-weight: 600; }
+  .badge.on { background: #dcf3e4; color: #17663a; }
   label { display: block; margin-bottom: 8px; font-weight: 600; }
   input, textarea { display: block; width: 100%; padding: 14px; border: 2px solid var(--line); border-radius: 12px; background: #fff; color: inherit; font: inherit; }
   textarea { min-height: 7rem; resize: vertical; }
@@ -41,6 +44,7 @@
 <main>
   <h1>Snowline Box</h1>
   <p class="sub">Ask a question about today's chapter.</p>
+  <p class="status" id="status" hidden><span class="badge" id="badge"></span><span id="synced"></span></p>
   <form id="nameForm" hidden>
     <label for="nickname">First, what should we call you?</label>
     <input id="nickname" maxlength="30" required autocomplete="nickname" placeholder="Your nickname">
@@ -121,6 +125,26 @@
     return data;
   }
 
+  function when(iso) {
+    return new Date(iso).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  }
+
+  var statusLine = document.getElementById('status'), badge = document.getElementById('badge');
+  var synced = document.getElementById('synced');
+
+  // Online means the box reached AWS on its last sync try; the tutor itself never needs internet.
+  async function loadStatus() {
+    var s;
+    try { s = await api('/status'); } catch (e) { return; }
+    badge.textContent = s.online ? 'Online' : 'Offline';
+    badge.className = s.online ? 'badge on' : 'badge';
+    synced.textContent = 'Last synced: ' + (s.last_synced ? when(s.last_synced) : 'not yet')
+      + (s.waiting ? ' · ' + s.waiting + ' waiting' : '');
+    statusLine.hidden = false;
+  }
+  loadStatus();
+  setInterval(loadStatus, 15000);
+
   var recentBox = document.getElementById('recent'), recentList = document.getElementById('recentList');
 
   async function loadRecent() {
@@ -133,7 +157,7 @@
       var answer = document.createElement('p');
       summary.textContent = row.question;
       meta.className = 'meta';
-      meta.textContent = row.device + ' · ' + new Date(row.asked_at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+      meta.textContent = row.device + ' · ' + when(row.asked_at);
       summary.appendChild(meta);
       answer.textContent = row.answer;
       details.appendChild(summary);
@@ -170,6 +194,7 @@
       if (job.status === 'error') throw new Error(job.detail);
       show(job.answer, job.paragraphs);
       loadRecent();
+      loadStatus();
     } catch (err) {
       show(err.message, null, true);
     } finally {

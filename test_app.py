@@ -53,5 +53,38 @@ async def queue_check():
     assert [r["question"] for r in await app.recent()] == ["three", "one"]  # newest first
 
 
+# Sync: nothing is marked synced while AWS is unreachable; on reconnect rows go up in batches of 50.
+async def sync_check():
+    sent = []
+
+    async def aws_down(records):
+        raise ConnectionError("no internet")
+
+    async def aws_up(records):
+        sent.append(records)
+
+    app.post_batch = aws_down
+    try:
+        await app.sync_once()
+        raise AssertionError("sync should fail while offline")
+    except ConnectionError:
+        pass
+    assert (await app.sync_status())["waiting"] == 2
+
+    for i in range(60):
+        app.save({"device": "Ravi", "question": f"q{i}", "answer": "a", "paragraphs": [], "asked_at": f"t{i}"})
+    app.post_batch = aws_up
+    await app.sync_once()
+    assert [len(b) for b in sent] == [50, 12], [len(b) for b in sent]
+    assert sent[0][0] == {"device": "Asha", "question": "one", "answer": "echo one",
+                          "asked_at": sent[0][0]["asked_at"], "paragraphs": [1]}, sent[0][0]
+    status = await app.sync_status()
+    assert status["online"] and status["waiting"] == 0 and status["last_synced"], status
+
+    await app.sync_once()
+    assert sent[-1] == []  # caught up: an empty batch just checks AWS is reachable
+
+
 asyncio.run(queue_check())
+asyncio.run(sync_check())
 print("ok")
