@@ -1,8 +1,9 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
-  Snowline Box cloud side. The laptop pushes its outbox to POST /sync when it has internet;
-  the teacher reads the questions at GET / (page) and GET /questions (data).
+  Snowline Box cloud side. The laptop pushes its outbox to POST /sync when it has internet
+  and downloads today's chapter from GET /chapter; the teacher reads the questions and
+  sets the chapter at GET / (page), GET /questions and PUT /chapter.
 
 Parameters:
   SyncSecret:
@@ -14,7 +15,7 @@ Parameters:
     Type: String
     NoEcho: true
     MinLength: 8
-    Description: Key the teacher types once on the teacher page to read questions.
+    Description: Key the teacher types once on the teacher page to read questions and set the chapter.
 
 Resources:
   QuestionsTable:
@@ -72,6 +73,11 @@ Resources:
             TableName: !Ref QuestionsTable
         - S3WritePolicy:
             BucketName: !Ref BatchesBucket
+        # Read back today's chapter only, not the batches.
+        - Statement:
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub arn:aws:s3:::${BatchesBucket}/chapter.txt
       Events:
         Sync:
           Type: HttpApi
@@ -85,6 +91,18 @@ Resources:
             ApiId: !Ref Api
             Path: /questions
             Method: GET
+        ChapterDownload:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /chapter
+            Method: GET
+        ChapterUpload:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /chapter
+            Method: PUT
         TeacherPage:
           Type: HttpApi
           Properties:
@@ -103,7 +121,7 @@ Outputs:
     Description: Set this as SNOWLINE_SYNC_URL on the laptop.
     Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com
   TeacherPage:
-    Description: Open this to see what students asked.
+    Description: Open this to see what students asked and set today's chapter.
     Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/
   QuestionsTableName:
     Value: !Ref QuestionsTable

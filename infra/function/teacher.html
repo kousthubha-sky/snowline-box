@@ -16,8 +16,16 @@
   h2 { margin: 32px 0 8px; font-size: 1.15rem; }
   .sub { margin: 4px 0 24px; color: var(--muted); }
   label { display: block; margin-bottom: 8px; font-weight: 600; }
-  input { display: block; width: 100%; padding: 14px; border: 2px solid var(--line); border-radius: 12px; background: #fff; color: inherit; font: inherit; }
-  input:focus { outline: 3px solid rgba(21, 89, 168, .25); border-color: var(--accent); }
+  input, textarea { display: block; width: 100%; padding: 14px; border: 2px solid var(--line); border-radius: 12px; background: #fff; color: inherit; font: inherit; }
+  input:focus, textarea:focus { outline: 3px solid rgba(21, 89, 168, .25); border-color: var(--accent); }
+  textarea { height: 14rem; resize: vertical; font-size: .95rem; }
+  .hint { margin: -4px 0 8px; color: var(--muted); font-size: .95rem; }
+  #chapterForm label + .hint + textarea { margin-bottom: 16px; }
+  #chapterForm button { margin-top: 12px; }
+  #view > h2:first-child { margin-top: 0; }
+  #chapterForm + .bar { margin-top: 32px; }
+  .ok { margin: 12px 0 0; padding: 12px 16px; border: 1px solid #b3d8bd; border-radius: 12px; background: #f3fbf5; }
+  .ok:empty { display: none; }
   button { min-height: 48px; padding: 0 20px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font: inherit; font-weight: 700; }
   button:focus-visible { outline: 3px solid #0b2f5c; outline-offset: 2px; }
   #keyForm button { width: 100%; margin-top: 12px; min-height: 56px; font-size: 1.2rem; }
@@ -40,7 +48,7 @@
 <body>
 <main>
   <h1>Snowline Box</h1>
-  <p class="sub">Teacher view: what students asked while offline.</p>
+  <p class="sub">Teacher view: set today's chapter and see what students asked while offline.</p>
 
   <form id="keyForm" hidden>
     <label for="key">Teacher key</label>
@@ -49,6 +57,17 @@
   </form>
 
   <div id="view" hidden>
+    <h2>Today's chapter</h2>
+    <p class="hint" id="live"></p>
+    <form id="chapterForm">
+      <label for="chapterText">Chapter text</label>
+      <p class="hint" id="chapterHint">First line: # and the title, like <code># Photosynthesis</code>. Then the paragraphs, with a blank line between them.</p>
+      <textarea id="chapterText" aria-describedby="chapterHint" required spellcheck="false"></textarea>
+      <label for="chapterFile">Or pick a .txt file to fill the box</label>
+      <input id="chapterFile" type="file" accept=".txt,text/plain">
+      <button type="submit">Save chapter</button>
+      <p id="chapterMsg" class="ok" role="status"></p>
+    </form>
     <div class="bar">
       <p id="total"></p>
       <button id="refresh" type="button">Refresh</button>
@@ -63,6 +82,8 @@
 <script>
   var keyForm = document.getElementById('keyForm'), keyInput = document.getElementById('key');
   var view = document.getElementById('view'), error = document.getElementById('error');
+  var chapterText = document.getElementById('chapterText'), chapterMsg = document.getElementById('chapterMsg');
+  var live = document.getElementById('live');
   var key = localStorage.getItem('snowline-teacher-key') || '';
 
   function el(tag, text, cls) {
@@ -84,7 +105,24 @@
     error.textContent = message || '';
   }
 
+  function showLive(title) {
+    live.textContent = title
+      ? 'Live now: ' + title + '. The box picks up a new chapter the next time it is online.'
+      : 'No chapter uploaded yet, so the box uses the one saved on the laptop.';
+  }
+
+  // Once per sign-in, not on Refresh, so a half-edited chapter is never overwritten.
+  async function loadChapter() {
+    var r;
+    try { r = await fetch('chapter', { headers: { 'x-snowline-key': key } }); } catch (e) { return; }
+    if (r.status === 404) { showLive(''); return; }
+    if (!r.ok) return;
+    chapterText.value = await r.text();
+    showLive(chapterText.value.split('\n')[0].slice(2).trim());
+  }
+
   async function load() {
+    var firstShow = view.hidden;
     error.textContent = '';
     var r;
     try { r = await fetch('questions', { headers: { 'x-snowline-key': key } }); }
@@ -105,7 +143,7 @@
     if (!data.topics.length) topics.appendChild(el('li', 'Nothing yet', 'empty'));
     data.questions.forEach(function (q) {
       var li = el('li'), details = el('details'), summary = el('summary', q.question);
-      summary.appendChild(el('span', q.device + ' · ' + when(q.asked_at), 'meta'));
+      summary.appendChild(el('span', [q.device, when(q.asked_at), q.chapter].filter(Boolean).join(' · '), 'meta'));
       details.appendChild(summary);
       details.appendChild(el('p', q.answer));
       li.appendChild(details);
@@ -114,6 +152,7 @@
     if (!data.questions.length) list.appendChild(el('li', 'No questions synced yet.', 'empty'));
     keyForm.hidden = true;
     view.hidden = false;
+    if (firstShow) loadChapter();
   }
 
   keyForm.addEventListener('submit', function (e) {
@@ -123,6 +162,30 @@
     load();
   });
   document.getElementById('refresh').addEventListener('click', load);
+
+  document.getElementById('chapterFile').addEventListener('change', async function (e) {
+    var file = e.target.files[0];
+    if (file) chapterText.value = await file.text();
+    chapterMsg.textContent = '';
+  });
+
+  document.getElementById('chapterForm').addEventListener('submit', async function (e) {
+    e.preventDefault();
+    var r;
+    function say(text, cls) { chapterMsg.textContent = text; chapterMsg.className = cls; }
+    say('', 'ok');
+    try {
+      r = await fetch('chapter', {
+        method: 'PUT', body: chapterText.value,
+        headers: { 'x-snowline-key': key, 'content-type': 'text/plain; charset=utf-8' }
+      });
+    } catch (err) { say("Couldn't reach the server. Check your internet and try again.", 'err'); return; }
+    if (r.status === 401) { askForKey('That key is not right. Try again.'); return; }
+    var data = await r.json().catch(function () { return {}; });
+    if (!r.ok) { say(data.detail || 'Something went wrong (' + r.status + '). Try again.', 'err'); return; }
+    showLive(data.title);
+    say('Saved "' + data.title + '" with ' + data.paragraphs + (data.paragraphs === 1 ? ' paragraph.' : ' paragraphs.'), 'ok');
+  });
 
   if (key) load(); else askForKey();
 </script>

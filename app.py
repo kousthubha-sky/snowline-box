@@ -12,7 +12,7 @@ import uuid
 from contextlib import asynccontextmanager, closing
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NamedTuple
 
 import httpx
 import ollama
@@ -54,22 +54,48 @@ def terms(text: str) -> set[str]:
     return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words if len(w) > 1 and w not in STOPWORDS}
 
 
-# The chapter file starts with a "# <title>" line, then paragraphs separated by blank lines.
-_heading, _, _body = (ROOT / "content" / "chapter.txt").read_text(encoding="utf-8").partition("\n")
-if not _heading.startswith("# "):
-    raise SystemExit("content/chapter.txt must start with a '# <chapter title>' line")
-CHAPTER_TITLE = _heading[2:].strip()
-PARAGRAPHS = [p.strip() for p in re.split(r"\n\s*\n", _body) if p.strip()]
-PARAGRAPH_TERMS = [terms(p) for p in PARAGRAPHS]
-# What students see when the chapter has no answer, so they learn what they can ask.
-OFF_TOPIC = f"{NOT_IN_CHAPTER} I only answer questions about the chapter on {CHAPTER_TITLE}."
+class Chapter(NamedTuple):
+    title: str
+    paragraphs: list[str]
+    paragraph_terms: list[set[str]]
+
+    @property
+    def off_topic(self) -> str:
+        # What students see when the chapter has no answer, so they learn what they can ask.
+        return f"{NOT_IN_CHAPTER} I only answer questions about the chapter on {self.title}."
 
 
-def top_paragraphs(question: str, k: int = 3) -> list[int]:
+MAX_TITLE = 100  # the Lambda rejects outbox rows with a longer chapter title
+
+
+def parse_chapter(text: str) -> Chapter:
+    """A "# <title>" line, then paragraphs separated by blank lines. Raises ValueError for anything else.
+
+    infra/function/handler.py checks teachers' uploads against the same format.
+    """
+    heading, _, body = text.lstrip("\ufeff").partition("\n")
+    title = heading[2:].strip() if heading.startswith("# ") else ""
+    if not 0 < len(title) <= MAX_TITLE:
+        raise ValueError(f"the first line must be '# <chapter title>', up to {MAX_TITLE} characters")
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", body) if p.strip()]
+    if not paragraphs:
+        raise ValueError("there are no paragraphs after the title line")
+    return Chapter(title, paragraphs, [terms(p) for p in paragraphs])
+
+
+CHAPTER_FILE = ROOT / "content" / "chapter.txt"
+try:
+    # pull_chapter() replaces it whole when a teacher uploads a new one; each job keeps the one it was asked on.
+    CHAPTER = parse_chapter(CHAPTER_FILE.read_text(encoding="utf-8"))
+except ValueError as e:
+    raise SystemExit(f"content/chapter.txt: {e}")
+
+
+def top_paragraphs(question: str, chapter: Chapter, k: int = 3) -> list[int]:
     """1-based numbers of the k paragraphs sharing the most words with the question, in chapter order."""
     # ponytail: raw overlap count, weight words by rarity (IDF) if common words drown out the right paragraph
     q = terms(question)
-    scored = [(len(q & t), n) for n, t in enumerate(PARAGRAPH_TERMS, 1)]
+    scored = [(len(q & t), n) for n, t in enumerate(chapter.paragraph_terms, 1)]
     best = sorted((s for s in scored if s[0]), key=lambda s: (-s[0], s[1]))[:k]
     return sorted(n for _, n in best)
 
@@ -80,17 +106,17 @@ MODEL = OllamaModel(
 )
 
 
-async def answer(question: str) -> tuple[str, list[int]]:
-    used = top_paragraphs(question)
+async def answer(question: str, chapter: Chapter) -> tuple[str, list[int]]:
+    used = top_paragraphs(question, chapter)
     if not used:
-        return OFF_TOPIC, []
-    context = "\n\n".join(f"[Paragraph {n}] {PARAGRAPHS[n - 1]}" for n in used)
+        return chapter.off_topic, []
+    context = "\n\n".join(f"[Paragraph {n}] {chapter.paragraphs[n - 1]}" for n in used)
     # A fresh agent per question, so one student's chat never leaks into the next.
     agent = Agent(model=MODEL, system_prompt=SYSTEM_PROMPT, callback_handler=None)
     result = await agent.invoke_async(f"Chapter text:\n{context}\n\nQuestion: {question}")
     text = str(result).strip()
     if not text or "not in this chapter" in text.lower():
-        return OFF_TOPIC, []
+        return chapter.off_topic, []
     return text, used
 
 
@@ -108,18 +134,23 @@ def init_db():
                 device TEXT NOT NULL,
                 question TEXT NOT NULL,
                 answer TEXT NOT NULL,
-                paragraphs TEXT NOT NULL,         -- JSON list of paragraph numbers
-                asked_at TEXT NOT NULL,           -- UTC, ISO 8601
-                synced INTEGER NOT NULL DEFAULT 0 -- set to 1 once AWS has it
+                paragraphs TEXT NOT NULL,          -- JSON list of paragraph numbers
+                asked_at TEXT NOT NULL,            -- UTC, ISO 8601
+                synced INTEGER NOT NULL DEFAULT 0, -- set to 1 once AWS has it
+                chapter TEXT NOT NULL DEFAULT ''   -- title of the chapter it was asked on
             )"""
         )
+        # snowline.db files from before chapter uploads lack the column; their rows sync with no chapter.
+        if "chapter" not in {c["name"] for c in con.execute("PRAGMA table_info(outbox)")}:
+            con.execute("ALTER TABLE outbox ADD COLUMN chapter TEXT NOT NULL DEFAULT ''")
 
 
 def save(job: dict):
     with closing(db()) as con, con:
         con.execute(
-            "INSERT INTO outbox (device, question, answer, paragraphs, asked_at) VALUES (?, ?, ?, ?, ?)",
-            (job["device"], job["question"], job["answer"], json.dumps(job["paragraphs"]), job["asked_at"]),
+            "INSERT INTO outbox (device, question, answer, paragraphs, asked_at, chapter) VALUES (?, ?, ?, ?, ?, ?)",
+            (job["device"], job["question"], job["answer"], json.dumps(job["paragraphs"]), job["asked_at"],
+             job["chapter"].title),
         )
 
 
@@ -137,7 +168,7 @@ async def worker():
         started = job["seq"]
         job["status"] = "thinking"
         try:
-            job["answer"], job["paragraphs"] = await answer(job["question"])
+            job["answer"], job["paragraphs"] = await answer(job["question"], job["chapter"])
             save(job)
             job["status"] = "done"
         except Exception:
@@ -170,13 +201,14 @@ async def sync_once():
     while True:
         with closing(db()) as con:
             rows = con.execute(
-                "SELECT id, device, question, answer, paragraphs, asked_at FROM outbox "
+                "SELECT id, device, question, answer, paragraphs, asked_at, chapter FROM outbox "
                 "WHERE synced = 0 ORDER BY id LIMIT ?",
                 (SYNC_BATCH,),
             ).fetchall()
         # An empty batch still goes out: it tells us whether AWS is reachable.
         records = [
-            {k: r[k] for k in ("device", "question", "answer", "asked_at")} | {"paragraphs": json.loads(r["paragraphs"])}
+            {k: r[k] for k in ("device", "question", "answer", "asked_at", "chapter")}
+            | {"paragraphs": json.loads(r["paragraphs"])}
             for r in rows
         ]
         await post_batch(records)
@@ -189,10 +221,45 @@ async def sync_once():
             return
 
 
+CHAPTER_ETAG = None  # of the last chapter download, good or bad; sent back so AWS answers 304 until it changes
+
+
+async def fetch_chapter(etag: str | None) -> tuple[int, str | None, str]:
+    """Status, ETag and text of GET /chapter: 304 while etag is current, 404 until a teacher uploads one."""
+    headers = {"x-snowline-key": SYNC_SECRET} | ({"if-none-match": etag} if etag else {})
+    async with httpx.AsyncClient(timeout=10) as client:
+        r = await client.get(f"{SYNC_URL}/chapter", headers=headers)
+    if r.status_code not in (200, 304, 404):
+        r.raise_for_status()
+    return r.status_code, r.headers.get("etag"), r.text
+
+
+async def pull_chapter():
+    """Swap in the teacher's chapter from AWS if it changed, without a restart."""
+    global CHAPTER, CHAPTER_ETAG
+    status, etag, text = await fetch_chapter(CHAPTER_ETAG)
+    if status != 200:
+        return
+    try:
+        new = parse_chapter(text)
+    except ValueError as e:
+        CHAPTER_ETAG = etag  # so AWS answers 304 and this logs once, until the teacher saves again
+        log.warning('Kept the chapter "%s": the one from AWS is malformed, %s', CHAPTER.title, e)
+        return
+    if new != CHAPTER:  # equal after a restart, when the laptop already has it
+        tmp = CHAPTER_FILE.with_suffix(".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, CHAPTER_FILE)  # atomic: a crash leaves the old file or the new one, never half
+        CHAPTER = new  # questions already queued still hold the old one
+        log.info('New chapter from AWS: "%s" (%s paragraphs)', new.title, len(new.paragraphs))
+    CHAPTER_ETAG = etag
+
+
 async def sync_loop():
     while True:
         try:
             await sync_once()
+            await pull_chapter()
         except Exception as e:
             reason = f"{type(e).__name__}: {e}"
             if reason != SYNC["error"]:  # once per new problem, not every minute
@@ -236,6 +303,7 @@ async def ask(body: Question):
         "question": body.question,
         "device": body.device,
         "asked_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+        "chapter": CHAPTER,  # answered on this one even if a new chapter arrives while it waits
     }
     QUEUE.put_nowait(job_id)
     return {"id": job_id, **view(JOBS[job_id])}
@@ -267,7 +335,7 @@ async def sync_status():
         waiting = con.execute("SELECT COUNT(*) FROM outbox WHERE synced = 0").fetchone()[0]
     return {
         "online": SYNC["online"], "last_synced": SYNC["last_synced"], "waiting": waiting,
-        "model": MODEL_ID, "chapter": CHAPTER_TITLE,
+        "model": MODEL_ID, "chapter": CHAPTER.title,
     }
 
 
@@ -278,7 +346,7 @@ async def health():
     except Exception as e:
         raise HTTPException(503, f"Ollama is not reachable at {OLLAMA_URL}") from e
     pulled = any(m.model in (MODEL_ID, f"{MODEL_ID}:latest") for m in listed.models)
-    return {"ollama": "reachable", "model": MODEL_ID, "model_pulled": pulled, "paragraphs": len(PARAGRAPHS)}
+    return {"ollama": "reachable", "model": MODEL_ID, "model_pulled": pulled, "paragraphs": len(CHAPTER.paragraphs)}
 
 
 def lan_ips() -> list[str]:
@@ -289,7 +357,7 @@ def lan_ips() -> list[str]:
 if __name__ == "__main__":
     import uvicorn
 
-    print(f"Snowline Box: {MODEL_ID} at {OLLAMA_URL}, chapter \"{CHAPTER_TITLE}\" ({len(PARAGRAPHS)} paragraphs)")
+    print(f'Snowline Box: {MODEL_ID} at {OLLAMA_URL}, chapter "{CHAPTER.title}" ({len(CHAPTER.paragraphs)} paragraphs)')
     ips = lan_ips()
     for ip in ips:
         print(f"  On a phone on the same Wi-Fi, open  http://{ip}:8000")

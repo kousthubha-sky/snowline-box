@@ -5,6 +5,7 @@ A Windows laptop runs a small local model and serves a web page over its own Wi-
 Students join that Wi-Fi on any phone, ask a question about one textbook chapter, and get a short answer that says which paragraph it came from.
 It works wherever students gather with no internet, such as a school, a hostel or a community room.
 Every question is kept on the laptop, and when the internet comes back it is pushed to AWS so the teacher can see what the students asked.
+The teacher can also set today's chapter on the AWS page, and the box downloads it the next time it is online.
 
 Built for Winter Hacks 2026 (WeMakeDevs x AWS).
 
@@ -22,11 +23,12 @@ flowchart LR
     agent -. "or on the school network" .-> campus["Campus GPU desktop: Ollama, bigger model"]
 
     outbox -- "every 60s, when online" --> api
+    api -- "today's chapter, when it changes" --> box
 
     subgraph aws["AWS, deployed with SAM CLI"]
         api["API Gateway HTTP API"] --> fn["Lambda"]
         fn --> table[("DynamoDB: one item per question")]
-        fn --> bucket[("S3: raw batches")]
+        fn --> bucket[("S3: raw batches, today's chapter")]
     end
 
     teacher["Teacher's browser"] --> api
@@ -36,24 +38,34 @@ On the laptop (`app.py`):
 
 - `content/chapter.txt` starts with a `# <chapter title>` line, then paragraphs separated by blank lines.
   The box won't start without the title line, because the phone page and the replies name the chapter.
+  A teacher can replace it from the teacher page on AWS, see below.
 - For each question, the 3 paragraphs that share the most words with it are picked (plain keyword overlap, no embeddings).
 - A [Strands Agents](https://strandsagents.com) agent with the Ollama model provider answers from only those paragraphs, in 2 to 4 short sentences, pitched at a high school student.
   If no paragraph matches, or the model finds no answer, the reply is "That's not in this chapter. I only answer questions about the chapter on <title>."
   So a greeting or an off-topic question tells the student what they can ask, without a model call when nothing matches.
 - Questions go into a queue with one worker, so the laptop runs one model call at a time and each phone sees "You're number N in line".
-- Every answer is saved to a local SQLite outbox (`snowline.db`) with the student's nickname, the paragraphs used and the time.
+- Every answer is saved to a local SQLite outbox (`snowline.db`) with the student's nickname, the chapter title, the paragraphs used and the time.
 - When `SNOWLINE_SYNC_URL` and `SNOWLINE_SYNC_SECRET` are set, a sync job pushes unsynced rows to AWS every 60 seconds, 50 at a time, and marks them synced only after AWS accepts them.
+- After each successful sync it asks AWS for today's chapter, sending the ETag of the last one it downloaded, so an unchanged chapter is a 304 with no body.
+  A new chapter is checked, written to `content/chapter.txt` atomically and swapped in without a restart.
+  Questions already in line are still answered on the chapter they were asked about.
+  A malformed download is logged once and the current chapter stays.
+  Once a teacher has uploaded a chapter, it replaces any hand edit to `content/chapter.txt` the next time the box is online.
 - `static/index.html` is the phone page: one file, no CDNs, no external fonts.
   It names the chapter, says under the question box that answers come only from this chapter, asks for a nickname once, shows the answer with "From the chapter, paragraph N", the 10 most recent questions, and an Online/Offline badge with "Last synced".
   It also shows which model is answering (`Tutor: <model>`), so everyone can see it.
-- `GET /status` returns the model name, and the startup line prints the model and the Ollama address.
+- `GET /status` returns the model name and the chapter title, and the startup line prints the model, the Ollama address and the chapter.
 
 On AWS (`infra/`):
 
 - One Python Lambda behind an HTTP API.
 - `POST /sync` needs the sync secret in the `x-snowline-key` header.
   It writes the raw batch to S3 and each question to DynamoDB (partition key `device`, sort key `asked_at`), so a resent batch overwrites itself instead of duplicating.
+  Each question keeps its chapter title, so the teacher sees which chapter it was about.
 - `GET /` is the teacher page, and `GET /questions` (teacher key in the same header) returns the latest 100 questions and the most asked words.
+- The teacher page has a "Today's chapter" box: paste the text or pick a `.txt` file, then press Save chapter.
+  `PUT /chapter` (teacher key) checks the format (a `# <title>` line, at least one paragraph, at most 100 KB) and saves it to S3 as `chapter.txt`.
+- `GET /chapter` (sync secret, or the teacher key for the page) returns it with an ETag, and answers 304 when the caller already has that version.
 
 ## Run the box (Windows PowerShell)
 
@@ -195,7 +207,8 @@ Answers for `sam deploy --guided`:
   `samconfig.toml` is in `.gitignore` because it can hold the secrets.
 
 It creates one Lambda (arm64, 128 MB), one HTTP API (throttled to 10 requests a second), one pay-per-request DynamoDB table, one private S3 bucket, an IAM role for the Lambda and a log group kept for 7 days.
-At classroom scale it costs cents a month: the every-minute sync check is about 45,000 small requests a month.
+The role can write to the bucket but read back only `chapter.txt`.
+At classroom scale it costs cents a month: the every-minute sync and chapter checks are about 90,000 small requests a month.
 
 Then point the box at it, using `ApiUrl` from the deploy output:
 
@@ -209,6 +222,11 @@ $env:SNOWLINE_SYNC_SECRET = "<your SyncSecret>"
 To skip retyping, put those two `$env:` lines in `secrets.ps1` at the repo root (it is in `.gitignore`) and run `. .\secrets.ps1` before starting the box.
 
 The teacher opens the `TeacherPage` URL from the deploy output and types the teacher key once.
+To change the chapter, they paste it or pick a `.txt` file under "Today's chapter" and press Save chapter.
+The box picks it up within a minute of being online.
+
+After changing anything in `infra/`, run `sam build --use-container` and then `sam deploy` in `infra/` again.
+`sam deploy` reuses the answers saved in `samconfig.toml`.
 
 To remove everything later, empty the S3 bucket, then run `sam delete` in `infra/`.
 
@@ -221,7 +239,7 @@ Invoke-RestMethod http://localhost:8000/health
 Invoke-RestMethod http://localhost:8000/status
 ```
 
-Both test files run without Ollama or AWS: the model and boto3 are faked.
+Both test files run without Ollama or AWS: the model, the box's calls to AWS and boto3 are faked.
 
 ## Content credit
 
