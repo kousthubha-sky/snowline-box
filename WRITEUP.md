@@ -36,7 +36,8 @@ flowchart LR
 
 - Each question picks the 3 chapter paragraphs that share the most words with it.
 - A Strands Agents agent running llama3.2:3b in Ollama answers from only those paragraphs, in 2 to 4 sentences for a high school student.
-  A question the chapter doesn't cover gets "That's not in this chapter."
+  A question the chapter doesn't cover gets "That's not in this chapter. I only answer questions about the chapter on Photosynthesis."
+- The phone page names the chapter and says under the question box that answers come only from it, so students know what to ask.
 - The phone page shows which model is answering (`Tutor: <model>`).
 - A queue runs one model call at a time, so a normal laptop copes, and each phone sees "You're number N in line."
   I tested it with 3 questions sent at the same moment.

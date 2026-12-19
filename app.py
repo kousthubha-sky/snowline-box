@@ -48,17 +48,21 @@ log = logging.getLogger("uvicorn.error")
 
 
 def terms(text: str) -> set[str]:
-    # ponytail: crude plural folding, swap in a real stemmer if kids' wording misses paragraphs
+    # ponytail: crude plural folding, swap in a real stemmer if students' wording misses paragraphs
     words = re.findall(r"[a-z0-9]+", text.lower())
-    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words if w not in STOPWORDS}
+    # Single letters go: the "s" of "what's" used to match every "cell's" in the chapter.
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words if len(w) > 1 and w not in STOPWORDS}
 
 
-PARAGRAPHS = [
-    p.strip()
-    for p in re.split(r"\n\s*\n", (ROOT / "content" / "chapter.txt").read_text(encoding="utf-8"))
-    if p.strip()
-]
+# The chapter file starts with a "# <title>" line, then paragraphs separated by blank lines.
+_heading, _, _body = (ROOT / "content" / "chapter.txt").read_text(encoding="utf-8").partition("\n")
+if not _heading.startswith("# "):
+    raise SystemExit("content/chapter.txt must start with a '# <chapter title>' line")
+CHAPTER_TITLE = _heading[2:].strip()
+PARAGRAPHS = [p.strip() for p in re.split(r"\n\s*\n", _body) if p.strip()]
 PARAGRAPH_TERMS = [terms(p) for p in PARAGRAPHS]
+# What students see when the chapter has no answer, so they learn what they can ask.
+OFF_TOPIC = f"{NOT_IN_CHAPTER} I only answer questions about the chapter on {CHAPTER_TITLE}."
 
 
 def top_paragraphs(question: str, k: int = 3) -> list[int]:
@@ -79,14 +83,14 @@ MODEL = OllamaModel(
 async def answer(question: str) -> tuple[str, list[int]]:
     used = top_paragraphs(question)
     if not used:
-        return NOT_IN_CHAPTER, []
+        return OFF_TOPIC, []
     context = "\n\n".join(f"[Paragraph {n}] {PARAGRAPHS[n - 1]}" for n in used)
-    # A fresh agent per question, so one kid's chat never leaks into the next.
+    # A fresh agent per question, so one student's chat never leaks into the next.
     agent = Agent(model=MODEL, system_prompt=SYSTEM_PROMPT, callback_handler=None)
     result = await agent.invoke_async(f"Chapter text:\n{context}\n\nQuestion: {question}")
     text = str(result).strip()
     if not text or "not in this chapter" in text.lower():
-        return NOT_IN_CHAPTER, []
+        return OFF_TOPIC, []
     return text, used
 
 
@@ -261,7 +265,10 @@ async def recent():
 async def sync_status():
     with closing(db()) as con:
         waiting = con.execute("SELECT COUNT(*) FROM outbox WHERE synced = 0").fetchone()[0]
-    return {"online": SYNC["online"], "last_synced": SYNC["last_synced"], "waiting": waiting, "model": MODEL_ID}
+    return {
+        "online": SYNC["online"], "last_synced": SYNC["last_synced"], "waiting": waiting,
+        "model": MODEL_ID, "chapter": CHAPTER_TITLE,
+    }
 
 
 @app.get("/health")
@@ -282,7 +289,7 @@ def lan_ips() -> list[str]:
 if __name__ == "__main__":
     import uvicorn
 
-    print(f"Snowline Box: {MODEL_ID} at {OLLAMA_URL}, {len(PARAGRAPHS)} paragraphs loaded")
+    print(f"Snowline Box: {MODEL_ID} at {OLLAMA_URL}, chapter \"{CHAPTER_TITLE}\" ({len(PARAGRAPHS)} paragraphs)")
     ips = lan_ips()
     for ip in ips:
         print(f"  On a phone on the same Wi-Fi, open  http://{ip}:8000")

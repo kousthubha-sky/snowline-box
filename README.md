@@ -34,15 +34,17 @@ flowchart LR
 
 On the laptop (`app.py`):
 
-- `content/chapter.txt` is split into paragraphs on blank lines.
+- `content/chapter.txt` starts with a `# <chapter title>` line, then paragraphs separated by blank lines.
+  The box won't start without the title line, because the phone page and the replies name the chapter.
 - For each question, the 3 paragraphs that share the most words with it are picked (plain keyword overlap, no embeddings).
 - A [Strands Agents](https://strandsagents.com) agent with the Ollama model provider answers from only those paragraphs, in 2 to 4 short sentences, pitched at a high school student.
-  If no paragraph matches, or the model finds no answer, the reply is "That's not in this chapter."
+  If no paragraph matches, or the model finds no answer, the reply is "That's not in this chapter. I only answer questions about the chapter on <title>."
+  So a greeting or an off-topic question tells the student what they can ask, without a model call when nothing matches.
 - Questions go into a queue with one worker, so the laptop runs one model call at a time and each phone sees "You're number N in line".
 - Every answer is saved to a local SQLite outbox (`snowline.db`) with the student's nickname, the paragraphs used and the time.
 - When `SNOWLINE_SYNC_URL` and `SNOWLINE_SYNC_SECRET` are set, a sync job pushes unsynced rows to AWS every 60 seconds, 50 at a time, and marks them synced only after AWS accepts them.
 - `static/index.html` is the phone page: one file, no CDNs, no external fonts.
-  It asks for a nickname once, shows the answer with "From the chapter, paragraph N", the 10 most recent questions, and an Online/Offline badge with "Last synced".
+  It names the chapter, says under the question box that answers come only from this chapter, asks for a nickname once, shows the answer with "From the chapter, paragraph N", the 10 most recent questions, and an Online/Offline badge with "Last synced".
   It also shows which model is answering (`Tutor: <model>`), so everyone can see it.
 - `GET /status` returns the model name, and the startup line prints the model and the Ollama address.
 

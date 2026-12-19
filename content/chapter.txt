@@ -1,3 +1,5 @@
+# Photosynthesis
+
 Photosynthesis is the process by which green plants, algae and some bacteria make their own food (sugar) using light energy from the sun. In photosynthesis, light energy is converted into chemical energy stored in glucose, a sugar. The plant takes in carbon dioxide (CO2) from the air and water (H2O) from the soil. The word equation is carbon dioxide + water -> glucose + oxygen, in the presence of light and chlorophyll. The symbol equation is 6CO2 + 6H2O -> C6H12O6 + 6O2. Photosynthesis matters because it makes the food and the oxygen (O2) that nearly all living things depend on.
 
 Autotrophs are organisms that make their own food from simple substances, while heterotrophs are organisms that must eat other living things to get food and energy. Green plants, algae and some bacteria are autotrophs, and photosynthesis is how plants make their own food. Animals, fungi and most bacteria are heterotrophs. Because plants make food from sunlight, they are called producers and sit at the start of every food chain. Herbivores eat plants, carnivores eat herbivores, and the energy in each meal began as light energy captured by plants during photosynthesis.

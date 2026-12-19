@@ -14,6 +14,11 @@ from app import PARAGRAPHS, terms, top_paragraphs
 assert terms("How do Plants make their leaves?") == {"plant", "make", "leave"}
 assert top_paragraphs("qwzx vbnm") == []
 assert top_paragraphs("what is the") == []  # stopwords only
+assert terms("Hi, what's your specialty?") == {"hi", "specialty"}  # no stray "s" matching every "cell's"
+assert app.CHAPTER_TITLE and not any(p.startswith("#") for p in PARAGRAPHS)  # title line is not a paragraph
+# Off-topic: no paragraph matches, so the model is never called and the reply names the chapter.
+assert asyncio.run(app.answer("qwzx vbnm")) == (app.OFF_TOPIC, [])
+assert app.CHAPTER_TITLE in app.OFF_TOPIC and app.OFF_TOPIC.startswith(app.NOT_IN_CHAPTER)
 
 longest = max(range(len(PARAGRAPHS)), key=lambda i: len(PARAGRAPHS[i]))
 got = top_paragraphs(PARAGRAPHS[longest])
@@ -80,7 +85,7 @@ async def sync_check():
                           "asked_at": sent[0][0]["asked_at"], "paragraphs": [1]}, sent[0][0]
     status = await app.sync_status()
     assert status["online"] and status["waiting"] == 0 and status["last_synced"], status
-    assert status["model"] == app.MODEL_ID, status
+    assert status["model"] == app.MODEL_ID and status["chapter"] == app.CHAPTER_TITLE, status
 
     await app.sync_once()
     assert sent[-1] == []  # caught up: an empty batch just checks AWS is reachable

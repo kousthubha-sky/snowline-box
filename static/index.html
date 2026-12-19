@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#1559a8">
 <title>Snowline Box</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>❄</text></svg>">
 <style>
   :root { --ink: #13233a; --muted: #55667b; --line: #d3dce8; --accent: #1559a8; --bg: #eef3f8; }
   * { box-sizing: border-box; }
@@ -23,6 +24,7 @@
   input:focus, textarea:focus { outline: 3px solid rgba(21, 89, 168, .25); border-color: var(--accent); }
   .who { margin: 0 0 16px; color: var(--muted); }
   .who b { color: var(--ink); }
+  .hint { margin: -4px 0 8px; color: var(--muted); font-size: .95rem; }
   button { display: block; width: 100%; min-height: 56px; margin-top: 12px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font: inherit; font-size: 1.25rem; font-weight: 700; }
   button:focus-visible { outline: 3px solid #0b2f5c; outline-offset: 2px; }
   button:disabled { opacity: .65; }
@@ -43,7 +45,7 @@
 <body>
 <main>
   <h1>Snowline Box</h1>
-  <p class="sub">Ask a question about today's chapter.</p>
+  <p class="sub" id="sub">Ask a question about today's chapter.</p>
   <p class="status" id="status" hidden><span class="badge" id="badge"></span><span id="synced"></span></p>
   <form id="nameForm" hidden>
     <label for="nickname">First, what should we call you?</label>
@@ -54,7 +56,8 @@
     <p class="who">Asking as <b id="who"></b><button type="button" class="link" id="change">Change</button></p>
     <form id="f">
       <label for="q">Your question</label>
-      <textarea id="q" maxlength="500" required placeholder="Why do cactus stomata open at night?"></textarea>
+      <p class="hint" id="qHint">The tutor answers only from this chapter, and shows which paragraph each answer comes from.</p>
+      <textarea id="q" aria-describedby="qHint" maxlength="500" required placeholder="Why do cactus stomata open at night?"></textarea>
       <button id="ask" type="submit">Ask</button>
     </form>
     <div id="out" aria-live="polite"></div>
@@ -130,12 +133,13 @@
   }
 
   var statusLine = document.getElementById('status'), badge = document.getElementById('badge');
-  var synced = document.getElementById('synced');
+  var synced = document.getElementById('synced'), sub = document.getElementById('sub');
 
   // Online means the box reached AWS on its last sync try; the tutor itself never needs internet.
   async function loadStatus() {
     var s;
     try { s = await api('/status'); } catch (e) { return; }
+    if (s.chapter) sub.textContent = "Ask a question about today's chapter: " + s.chapter + '.';
     badge.textContent = s.online ? 'Online' : 'Offline';
     badge.className = s.online ? 'badge on' : 'badge';
     var parts = ['Last synced: ' + (s.last_synced ? when(s.last_synced) : 'not yet')];
