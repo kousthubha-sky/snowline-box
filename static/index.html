@@ -13,12 +13,17 @@
   main { max-width: 40rem; margin: 0 auto; padding: 24px 16px 48px; }
   h1 { margin: 0; font-size: 1.6rem; line-height: 1.2; }
   .sub { margin: 4px 0 24px; color: var(--muted); }
+  [hidden] { display: none !important; }
   label { display: block; margin-bottom: 8px; font-weight: 600; }
-  textarea { display: block; width: 100%; min-height: 7rem; padding: 14px; border: 2px solid var(--line); border-radius: 12px; background: #fff; color: inherit; font: inherit; resize: vertical; }
-  textarea:focus { outline: 3px solid rgba(21, 89, 168, .25); border-color: var(--accent); }
+  input, textarea { display: block; width: 100%; padding: 14px; border: 2px solid var(--line); border-radius: 12px; background: #fff; color: inherit; font: inherit; }
+  textarea { min-height: 7rem; resize: vertical; }
+  input:focus, textarea:focus { outline: 3px solid rgba(21, 89, 168, .25); border-color: var(--accent); }
+  .who { margin: 0 0 16px; color: var(--muted); }
+  .who b { color: var(--ink); }
   button { display: block; width: 100%; min-height: 56px; margin-top: 12px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font: inherit; font-size: 1.25rem; font-weight: 700; }
   button:focus-visible { outline: 3px solid #0b2f5c; outline-offset: 2px; }
   button:disabled { opacity: .65; }
+  button.link { display: inline; width: auto; min-height: 0; margin: 0 0 0 4px; padding: 8px 4px; background: none; color: var(--accent); font-size: 1rem; font-weight: 600; text-decoration: underline; }
   #out:empty { display: none; }
   #out { margin-top: 24px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
   #out.err { border-color: #e2b3b3; background: #fff5f5; }
@@ -30,16 +35,51 @@
 <main>
   <h1>Snowline Box</h1>
   <p class="sub">Ask a question about today's chapter.</p>
-  <form id="f">
-    <label for="q">Your question</label>
-    <textarea id="q" maxlength="500" required placeholder="Why are leaves green?"></textarea>
-    <button id="ask" type="submit">Ask</button>
+  <form id="nameForm" hidden>
+    <label for="nickname">First, what should we call you?</label>
+    <input id="nickname" maxlength="30" required autocomplete="nickname" placeholder="Your nickname">
+    <button type="submit">Start</button>
   </form>
-  <div id="out" aria-live="polite"></div>
+  <div id="askArea" hidden>
+    <p class="who">Asking as <b id="who"></b><button type="button" class="link" id="change">Change</button></p>
+    <form id="f">
+      <label for="q">Your question</label>
+      <textarea id="q" maxlength="500" required placeholder="Why are leaves green?"></textarea>
+      <button id="ask" type="submit">Ask</button>
+    </form>
+    <div id="out" aria-live="polite"></div>
+  </div>
 </main>
 <script>
   var form = document.getElementById('f'), q = document.getElementById('q');
   var btn = document.getElementById('ask'), out = document.getElementById('out');
+  var nameForm = document.getElementById('nameForm'), nameInput = document.getElementById('nickname');
+  var askArea = document.getElementById('askArea'), who = document.getElementById('who');
+
+  // Asked once per phone, no login. (Not `name`: that's window.name.)
+  var nickname = localStorage.getItem('snowline-nickname') || '';
+
+  function showScreen(asking) {
+    nameForm.hidden = asking;
+    askArea.hidden = !asking;
+    who.textContent = nickname;
+  }
+  showScreen(!!nickname);
+
+  nameForm.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var value = nameInput.value.trim();
+    if (!value) { nameInput.value = ''; nameInput.focus(); return; }
+    nickname = value;
+    localStorage.setItem('snowline-nickname', nickname);
+    showScreen(true);
+  });
+
+  document.getElementById('change').addEventListener('click', function () {
+    nameInput.value = nickname;
+    showScreen(false);
+    nameInput.focus();
+  });
 
   function show(text, paragraphs, isError) {
     out.className = isError ? 'err' : '';
@@ -81,7 +121,7 @@
       var job = await api('/ask', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: question })
+        body: JSON.stringify({ question: question, device: nickname })
       });
       var id = job.id, last = '', misses = 0;
       while (job.status === 'queued' || job.status === 'thinking') {

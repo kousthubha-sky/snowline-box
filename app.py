@@ -2,12 +2,15 @@
 
 import asyncio
 import itertools
+import json
 import logging
 import os
 import re
 import socket
+import sqlite3
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 
@@ -22,6 +25,7 @@ ROOT = Path(__file__).parent
 MODEL_ID = os.getenv("SNOWLINE_MODEL", "llama3.2:3b")
 # Not OLLAMA_HOST: Ollama itself reads that name, often as a bind address with no scheme.
 OLLAMA_URL = os.getenv("SNOWLINE_OLLAMA_HOST", "http://localhost:11434")
+DB_PATH = os.getenv("SNOWLINE_DB", str(ROOT / "snowline.db"))
 NOT_IN_CHAPTER = "That's not in this chapter."
 SYSTEM_PROMPT = (
     "You are a friendly tutor for a 12-year-old. "
@@ -77,6 +81,35 @@ async def answer(question: str) -> tuple[str, list[int]]:
     return text, used
 
 
+def db() -> sqlite3.Connection:
+    con = sqlite3.connect(DB_PATH)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def init_db():
+    with closing(db()) as con, con:
+        con.execute(
+            """CREATE TABLE IF NOT EXISTS outbox (
+                id INTEGER PRIMARY KEY,
+                device TEXT NOT NULL,
+                question TEXT NOT NULL,
+                answer TEXT NOT NULL,
+                paragraphs TEXT NOT NULL,         -- JSON list of paragraph numbers
+                asked_at TEXT NOT NULL,           -- UTC, ISO 8601
+                synced INTEGER NOT NULL DEFAULT 0 -- set to 1 once AWS has it
+            )"""
+        )
+
+
+def save(job: dict):
+    with closing(db()) as con, con:
+        con.execute(
+            "INSERT INTO outbox (device, question, answer, paragraphs, asked_at) VALUES (?, ?, ?, ?, ?)",
+            (job["device"], job["question"], job["answer"], json.dumps(job["paragraphs"]), job["asked_at"]),
+        )
+
+
 # One worker drains the queue, so the laptop runs one model call at a time.
 QUEUE: asyncio.Queue[str] = asyncio.Queue()
 JOBS: dict[str, dict] = {}
@@ -92,9 +125,10 @@ async def worker():
         job["status"] = "thinking"
         try:
             job["answer"], job["paragraphs"] = await answer(job["question"])
+            save(job)
             job["status"] = "done"
         except Exception:
-            log.exception("Model call failed")
+            log.exception("Answering or saving failed")
             job["status"] = "error"
 
 
@@ -111,6 +145,7 @@ def view(job: dict) -> dict:
 
 @asynccontextmanager
 async def lifespan(_):
+    init_db()
     task = asyncio.create_task(worker())
     yield
     task.cancel()
@@ -121,6 +156,7 @@ app = FastAPI(title="Snowline Box", lifespan=lifespan)
 
 class Question(BaseModel):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    device: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)]  # kid's nickname
 
 
 @app.get("/")
@@ -131,7 +167,13 @@ def index():
 @app.post("/ask")
 async def ask(body: Question):
     job_id = uuid.uuid4().hex
-    JOBS[job_id] = {"seq": next(SEQ), "status": "queued", "question": body.question}
+    JOBS[job_id] = {
+        "seq": next(SEQ),
+        "status": "queued",
+        "question": body.question,
+        "device": body.device,
+        "asked_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+    }
     QUEUE.put_nowait(job_id)
     return {"id": job_id, **view(JOBS[job_id])}
 
