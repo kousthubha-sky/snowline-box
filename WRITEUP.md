@@ -15,6 +15,7 @@ Students join on any phone and ask questions in a web page.
 It works wherever students gather with no internet, such as a school, a hostel or a community room.
 Each answer is short, uses only the chapter, and says which paragraph it came from.
 Every answered question is saved, and when the laptop gets internet again they go to AWS, where the teacher sees what the class asked.
+On the same AWS page the teacher can set a new chapter each day, and the box downloads it the next time it is online.
 
 <!-- Screenshot: phone page showing an answer with "From the chapter, paragraph N" -->
 
@@ -32,6 +33,7 @@ flowchart LR
     fn --> table[("DynamoDB")]
     fn --> bucket[("S3")]
     teacher["Teacher"] --> api
+    api -- "today's chapter, when online" --> box
 ```
 
 - Each question picks the 3 chapter paragraphs that share the most words with it.
@@ -41,9 +43,12 @@ flowchart LR
 - The phone page shows which model is answering (`Tutor: <model>`).
 - A queue runs one model call at a time, so a normal laptop copes, and each phone sees "You're number N in line."
   I tested it with 3 questions sent at the same moment.
-- Every answer goes into a SQLite outbox with the student's nickname, the paragraphs used and the time.
+- Every answer goes into a SQLite outbox with the student's nickname, the chapter, the paragraphs used and the time.
 - Every 60 seconds the box pushes unsynced rows to AWS, 50 at a time, marking them synced only after AWS accepts them.
   The phone page shows Online or Offline and "Last synced".
+- The teacher pastes the next chapter on the AWS page or picks a `.txt` file, and AWS checks its format before saving it.
+- After each sync the box asks for the chapter, saying which version it already has, so an unchanged chapter is never downloaded again.
+  A new one is saved and swapped in without a restart, and questions already in line are still answered on the chapter they were asked about.
 
 ## Scales with the hardware
 
@@ -68,9 +73,10 @@ A desktop GPU with enough memory keeps the whole model on the GPU.
 - **Strands Agents**, AWS's open-source agent SDK, runs the tutor on the laptop, offline, through its Ollama provider.
 - **API Gateway** (HTTP API) is the single entry point, throttled to 10 requests a second to cap the bill.
 - **Lambda** (Python, arm64, 128 MB) checks the laptop's shared secret before saving a batch.
-  It also serves the teacher page: the latest 100 questions and the most asked words, behind a separate teacher key.
+  It also serves the teacher page, behind a separate teacher key: the latest 100 questions with the chapter each was about, the most asked words, and a box to set today's chapter.
 - **DynamoDB** stores one item per question, keyed by device and time, so a batch sent twice overwrites itself instead of duplicating.
 - **S3** keeps every raw batch as a JSON file, an exact record of what arrived.
+  It also holds today's chapter, which the box fetches with an ETag check, so it downloads it only when it changes.
 - **SAM CLI** deploys all of it from one template.
 
 Everything is pay-per-use, so a classroom costs a few cents a month.
@@ -78,7 +84,6 @@ Everything is pay-per-use, so a classroom costs a few cents a month.
 ## What's next
 
 - Test the campus box on a real GPU desktop with 8B to 14B models, for harder subjects and college courses.
-- Teachers upload chapters on the AWS page, and the box downloads them the next time it is online.
 - More chapters and subjects, with students picking the chapter.
 - Local languages.
 - A Raspberry Pi box for the smallest schools.
