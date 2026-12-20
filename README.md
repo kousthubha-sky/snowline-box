@@ -2,7 +2,8 @@
 
 An offline tutor for high school students who are snowed in with no internet.
 A Windows laptop runs a small local model and serves a web page over its own Wi-Fi hotspot.
-Students join that Wi-Fi on any phone, ask a question about one textbook chapter, and get a short answer that says which paragraph it came from.
+Students join that Wi-Fi on any phone and ask questions about one textbook chapter, or anything else.
+Answers from the chapter say which paragraph they came from, and other questions get a short general answer, labelled as such.
 It works wherever students gather with no internet, such as a school, a hostel or a community room.
 Every question is kept on the laptop, and when the internet comes back it is pushed to AWS so the teacher can see what the students asked.
 The teacher can also set today's chapter on the AWS page, and the box downloads it the next time it is online.
@@ -40,9 +41,11 @@ On the laptop (`app.py`):
   The box won't start without the title line, because the phone page and the replies name the chapter.
   A teacher can replace it from the teacher page on AWS, see below.
 - For each question, the 3 paragraphs that share the most words with it are picked (plain keyword overlap, no embeddings).
-- A [Strands Agents](https://strandsagents.com) agent with the Ollama model provider answers from only those paragraphs, in 2 to 4 short sentences, pitched at a high school student.
-  If no paragraph matches, or the model finds no answer, the reply is "That's not in this chapter. I only answer questions about the chapter on <title>."
-  So a greeting or an off-topic question tells the student what they can ask, without a model call when nothing matches.
+- A [Strands Agents](https://strandsagents.com) agent with the Ollama model provider answers from only those paragraphs, in 2 to 4 short sentences, pitched at a high school student, and the answer names the paragraphs it used.
+- If no paragraph matches, or the chapter doesn't hold the answer, a second call gives a short general answer instead, labelled "General answer, not from the chapter."
+  That call answers any subject and knows the chapter's title.
+  Questions about the class itself, like "what can I ask?", also get the first sentence of each paragraph, so the reply can suggest chapter questions.
+  Only those get it, because with the outline a small model steers every general question back to the chapter.
 - Questions go into a queue with one worker, so the laptop runs one model call at a time and each phone sees "You're number N in line".
 - Every answer is saved to a local SQLite outbox (`snowline.db`) with the student's nickname, the chapter title, the paragraphs used and the time.
 - When `SNOWLINE_SYNC_URL` and `SNOWLINE_SYNC_SECRET` are set, a sync job pushes unsynced rows to AWS every 60 seconds, 50 at a time, and marks them synced only after AWS accepts them.
@@ -52,9 +55,13 @@ On the laptop (`app.py`):
   A malformed download is logged once and the current chapter stays.
   Once a teacher has uploaded a chapter, it replaces any hand edit to `content/chapter.txt` the next time the box is online.
 - `static/index.html` is the phone page: one file, no CDNs, no external fonts.
-  It names the chapter, says under the question box that answers come only from this chapter, asks for a nickname once, shows the answer with "From the chapter, paragraph N", the 10 most recent questions, and an Online/Offline badge with "Last synced".
+  It names the chapter and asks for a nickname once.
+  Under "In this chapter" it lists every paragraph by its first sentence, and tapping one opens the rest.
+  Each answer shows "From the chapter, paragraph N", which opens that paragraph, or "General answer, not from the chapter".
+  It also shows the 10 most recent questions and an Online/Offline badge with "Last synced".
   It also shows which model is answering (`Tutor: <model>`), so everyone can see it.
 - `GET /status` returns the model name and the chapter title, and the startup line prints the model, the Ollama address and the chapter.
+  `GET /chapter` gives the phone page the chapter's title and paragraphs.
 
 On AWS (`infra/`):
 
@@ -63,6 +70,7 @@ On AWS (`infra/`):
   It writes the raw batch to S3 and each question to DynamoDB (partition key `device`, sort key `asked_at`), so a resent batch overwrites itself instead of duplicating.
   Each question keeps its chapter title, so the teacher sees which chapter it was about.
 - `GET /` is the teacher page, and `GET /questions` (teacher key in the same header) returns the latest 100 questions and the most asked words.
+  General answers are marked, so the teacher sees which questions went beyond the chapter.
 - The teacher page has a "Today's chapter" box: paste the text or pick a `.txt` file, then press Save chapter.
   `PUT /chapter` (teacher key) checks the format (a `# <title>` line, at least one paragraph, at most 100 KB) and saves it to S3 as `chapter.txt`.
 - `GET /chapter` (sync secret, or the teacher key for the page) returns it with an ETag, and answers 304 when the caller already has that version.

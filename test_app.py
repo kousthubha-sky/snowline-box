@@ -23,14 +23,52 @@ assert terms("How do Plants make their leaves?") == {"plant", "make", "leave"}
 assert top_paragraphs("qwzx vbnm", CH) == []
 assert top_paragraphs("what is the", CH) == []  # stopwords only
 assert terms("Hi, what's your specialty?") == {"hi", "specialty"}  # no stray "s" matching every "cell's"
+assert terms("whats the topic") == {"topic"}  # "whats" doesn't fold into the stopword "what"
 assert CH.title and not any(p.startswith("#") for p in PARAGRAPHS)  # title line is not a paragraph
-# Off-topic: no paragraph matches, so the model is never called and the reply names the chapter.
-assert asyncio.run(app.answer("qwzx vbnm", CH)) == (CH.off_topic, [])
-assert CH.title in CH.off_topic and CH.off_topic.startswith(app.NOT_IN_CHAPTER)
 
 longest = max(range(len(PARAGRAPHS)), key=lambda i: len(PARAGRAPHS[i]))
 got = top_paragraphs(PARAGRAPHS[longest], CH)
 assert longest + 1 in got and len(got) <= 3 and got == sorted(got), got
+
+
+# Answers: from the chapter, with its paragraphs, when it covers the question; otherwise a general answer.
+CALLS, REPLIES = [], []  # (system prompt, prompt) of each model call; what the fake model says next
+
+
+async def fake_model(system_prompt, prompt):
+    CALLS.append((system_prompt, prompt))
+    return REPLIES.pop(0)
+
+
+app.ask_model = fake_model
+REPLIES[:] = ["Today's chapter is about how plants make food."]  # nothing matches: one general call
+assert asyncio.run(app.answer("whats the topic", CH)) == ("Today's chapter is about how plants make food.", [])
+assert len(CALLS) == 1 and CALLS[0][1] == "whats the topic", CALLS
+assert CH.title in CALLS[0][0] and app.first_sentence(PARAGRAPHS[2])[:120] in CALLS[0][0]  # a class question
+
+CALLS.clear()
+REPLIES[:] = ["India won it."]  # any other subject: the title only, so the model doesn't steer back to the chapter
+assert asyncio.run(app.answer("qwzx vbnm", CH)) == ("India won it.", [])
+assert CH.title in CALLS[0][0] and app.first_sentence(PARAGRAPHS[2])[:120] not in CALLS[0][0], CALLS
+
+CALLS.clear()
+REPLIES[:] = ["Stomata are tiny pores in a leaf."]  # covered: answered from the chapter, with its paragraphs
+text, used = asyncio.run(app.answer("What are stomata?", CH))
+assert text == "Stomata are tiny pores in a leaf." and used and len(CALLS) == 1, (text, used, CALLS)
+assert CALLS[0][0] == app.CHAPTER_PROMPT and f"[Paragraph {used[0]}]" in CALLS[0][1]
+
+CALLS.clear()
+REPLIES[:] = [app.NOT_IN_CHAPTER, "Jan Ingenhousz showed that plants need light."]  # matched, but not covered
+got = asyncio.run(app.answer("Who discovered photosynthesis?", CH))
+assert got == ("Jan Ingenhousz showed that plants need light.", []), got
+assert [system == app.CHAPTER_PROMPT for system, _ in CALLS] == [True, False], CALLS
+
+REPLIES[:] = [""]
+try:
+    asyncio.run(app.answer("qwzx vbnm", CH))
+    raise AssertionError("an empty answer was accepted")
+except RuntimeError:
+    pass
 
 # Chapter format, for content/chapter.txt and for downloads: Windows line endings and a byte order mark are fine.
 windows = "\ufeff# Leaves\r\n\r\nOne.\r\n\r\n\r\nTwo.\r\n"
@@ -73,7 +111,8 @@ async def queue_check():
     assert [r["question"] for r in rows] == ["one", "three"], rows
     assert rows[0]["device"] == "Asha" and rows[0]["synced"] == 0 and rows[0]["chapter"] == CH.title, rows[0]
     assert json.loads(rows[0]["paragraphs"]) == [1] and rows[0]["asked_at"].endswith("+00:00"), rows[0]
-    assert [r["question"] for r in await app.recent()] == ["three", "one"]  # newest first
+    recent = await app.recent()
+    assert [r["question"] for r in recent] == ["three", "one"] and recent[0]["paragraphs"] == [1]  # newest first
 
 
 # Sync: nothing is marked synced while AWS is unreachable; on reconnect rows go up in batches of 50.
@@ -124,6 +163,15 @@ async def fake_fetch(etag):
     return 200, SAVED["etag"], SAVED["text"]
 
 
+def capture_warnings():
+    warnings = []
+    grab = logging.Handler(logging.WARNING)
+    grab.emit = lambda record: warnings.append(record.getMessage())
+    app.log.disabled = False
+    app.log.addHandler(grab)
+    return warnings, grab
+
+
 async def titled_answer(question, chapter):
     return f"{chapter.title}: {question}", [1]
 
@@ -134,14 +182,11 @@ VOLCANOES = "# Volcanoes\n\nMagma rises through cracks in the crust.\n\nLava is 
 async def chapter_check():
     app.CHAPTER_FILE = TMP / "chapter.txt"  # leave content/chapter.txt alone
     app.fetch_chapter, app.answer = fake_fetch, titled_answer
-    warnings = []
-    grab = logging.Handler(logging.WARNING)
-    grab.emit = lambda record: warnings.append(record.getMessage())
-    app.log.disabled = False
-    app.log.addHandler(grab)
+    warnings, grab = capture_warnings()
 
     await app.pull_chapter()  # no teacher upload yet: the laptop's chapter stays
     assert app.CHAPTER is CH and not app.CHAPTER_FILE.exists()
+    assert await app.chapter() == {"title": CH.title, "paragraphs": PARAGRAPHS}  # what the phone page lists
 
     early = await app.ask(app.Question(question="What is chlorophyll?", device="Asha"))
     SAVED.update(text=VOLCANOES, etag='"v1"')
@@ -150,7 +195,7 @@ async def chapter_check():
     assert app.CHAPTER.title == "Volcanoes" and len(app.CHAPTER.paragraphs) == 2, app.CHAPTER
     assert app.CHAPTER_FILE.read_text(encoding="utf-8") == VOLCANOES and app.CHAPTER_ETAG == '"v1"'
     assert list(TMP.glob("chapter.*")) == [app.CHAPTER_FILE]  # no temp file left behind
-    assert (await app.sync_status())["chapter"] == "Volcanoes"
+    assert (await app.sync_status())["chapter"] == "Volcanoes" and (await app.chapter())["title"] == "Volcanoes"
 
     # The question asked before the swap is answered on the chapter it was asked about.
     worker = asyncio.create_task(app.worker())
@@ -191,6 +236,19 @@ async def loop_check():
     await asyncio.sleep(0.05)
     loop.cancel()
     assert app.CHAPTER.title == "Earthquakes" and (await app.sync_status())["online"]
+
+    # A chapter that can't be saved (here, into a missing folder) is logged once and doesn't make the box
+    # look offline: the questions still sync.
+    app.CHAPTER_FILE = TMP / "no-such-folder" / "chapter.txt"
+    SAVED.update(text="# Tides\n\nThe moon pulls the sea.\n", etag='"v4"')
+    warnings, grab = capture_warnings()
+    loop = asyncio.create_task(app.sync_loop())
+    await asyncio.sleep(0.05)  # a few rounds
+    loop.cancel()
+    app.log.removeHandler(grab)
+    app.log.disabled = True
+    assert app.CHAPTER.title == "Earthquakes" and (await app.sync_status())["online"], app.SYNC
+    assert len(warnings) == 1 and "FileNotFoundError" in warnings[0], warnings
 
 
 # An outbox from before chapter uploads gets the column, and its old rows sync with no chapter.

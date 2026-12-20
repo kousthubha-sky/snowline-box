@@ -33,10 +33,10 @@ SYNC_SECRET = os.getenv("SNOWLINE_SYNC_SECRET", "")
 SYNC_EVERY = 60  # seconds
 SYNC_BATCH = 50
 NOT_IN_CHAPTER = "That's not in this chapter."
-SYSTEM_PROMPT = (
+CHAPTER_PROMPT = (
     "You are a friendly tutor for high school students. "
     "Answer in 2 to 4 short, clear sentences, using only the chapter text you are given. "
-    "Do not use anything you know from outside that text. "
+    "Do not use anything you know from outside that text, and don't mention paragraph numbers: the page shows them. "
     f"If the answer is not in the text, reply exactly: {NOT_IN_CHAPTER}"
 )
 STOPWORDS = set(
@@ -48,21 +48,21 @@ log = logging.getLogger("uvicorn.error")
 
 
 def terms(text: str) -> set[str]:
-    # ponytail: crude plural folding, swap in a real stemmer if students' wording misses paragraphs
-    words = re.findall(r"[a-z0-9]+", text.lower())
-    # Single letters go: the "s" of "what's" used to match every "cell's" in the chapter.
-    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words if len(w) > 1 and w not in STOPWORDS}
+    found = set()
+    for w in re.findall(r"[a-z0-9]+", text.lower()):
+        # ponytail: crude plural folding, swap in a real stemmer if students' wording misses paragraphs
+        folded = w[:-1] if len(w) > 3 and w.endswith("s") else w
+        # Single letters go: the "s" of "what's" used to match every "cell's" in the chapter.
+        # Both forms are checked, so "whats" doesn't turn into "what" and match everywhere.
+        if len(w) > 1 and w not in STOPWORDS and folded not in STOPWORDS:
+            found.add(folded)
+    return found
 
 
 class Chapter(NamedTuple):
     title: str
     paragraphs: list[str]
     paragraph_terms: list[set[str]]
-
-    @property
-    def off_topic(self) -> str:
-        # What students see when the chapter has no answer, so they learn what they can ask.
-        return f"{NOT_IN_CHAPTER} I only answer questions about the chapter on {self.title}."
 
 
 MAX_TITLE = 100  # the Lambda rejects outbox rows with a longer chapter title
@@ -106,18 +106,52 @@ MODEL = OllamaModel(
 )
 
 
-async def answer(question: str, chapter: Chapter) -> tuple[str, list[int]]:
-    used = top_paragraphs(question, chapter)
-    if not used:
-        return chapter.off_topic, []
-    context = "\n\n".join(f"[Paragraph {n}] {chapter.paragraphs[n - 1]}" for n in used)
+def first_sentence(paragraph: str) -> str:
+    return re.split(r"(?<=[.!?])\s+", paragraph, maxsplit=1)[0]
+
+
+# Questions about the class itself, like "what can I ask?". Only these get the chapter's outline: with it, a small
+# model steers every other general question back to the chapter instead of answering it.
+# ponytail: a keyword check misses rephrasings; the phone page lists the chapter's paragraphs anyway
+CLASS_WORDS = terms("topic chapter lesson class today ask learn study")
+
+
+def general_prompt(chapter: Chapter, question: str) -> str:
+    """For questions the chapter doesn't cover: answered from what the model knows, on any subject."""
+    prompt = (
+        "You are a friendly tutor for high school students. "
+        "Answer every question, on any subject, in 2 to 4 short, clear sentences from what you know. "
+        "Only if a question isn't suitable for school, kindly say you can't help with that. "
+        f'If the student asks about today\'s class, its chapter is "{chapter.title}".'
+    )
+    if terms(question) & CLASS_WORDS:
+        outline = "\n".join(f"- {first_sentence(p)[:120]}" for p in chapter.paragraphs)
+        prompt += (
+            f" Its paragraphs start like this:\n{outline}\n"
+            "If the student asks what the chapter is about or what they can ask, name a few of its topics."
+        )
+    return prompt
+
+
+async def ask_model(system_prompt: str, prompt: str) -> str:
     # A fresh agent per question, so one student's chat never leaks into the next.
-    agent = Agent(model=MODEL, system_prompt=SYSTEM_PROMPT, callback_handler=None)
-    result = await agent.invoke_async(f"Chapter text:\n{context}\n\nQuestion: {question}")
-    text = str(result).strip()
-    if not text or "not in this chapter" in text.lower():
-        return chapter.off_topic, []
-    return text, used
+    agent = Agent(model=MODEL, system_prompt=system_prompt, callback_handler=None)
+    return str(await agent.invoke_async(prompt)).strip()
+
+
+async def answer(question: str, chapter: Chapter) -> tuple[str, list[int]]:
+    """The answer and the paragraphs it came from. No paragraphs means a general answer, not from the chapter."""
+    used = top_paragraphs(question, chapter)
+    if used:
+        context = "\n\n".join(f"[Paragraph {n}] {chapter.paragraphs[n - 1]}" for n in used)
+        text = await ask_model(CHAPTER_PROMPT, f"Chapter text:\n{context}\n\nQuestion: {question}")
+        if text and "not in this chapter" not in text.lower():
+            return text, used
+    # The chapter doesn't cover it, so a second call answers in general; the phone page labels it as such.
+    text = await ask_model(general_prompt(chapter, question), question)
+    if not text:
+        raise RuntimeError("The model gave an empty answer")
+    return text, []
 
 
 def db() -> sqlite3.Connection:
@@ -256,15 +290,24 @@ async def pull_chapter():
 
 
 async def sync_loop():
+    pull_error = None
     while True:
         try:
             await sync_once()
-            await pull_chapter()
         except Exception as e:
             reason = f"{type(e).__name__}: {e}"
             if reason != SYNC["error"]:  # once per new problem, not every minute
                 log.warning("Sync to AWS failed, will retry every %ss. %s", SYNC_EVERY, reason)
             SYNC.update(online=False, error=reason)
+        else:
+            # Logged on its own: a chapter problem, such as a full disk, doesn't make the box look offline.
+            try:
+                await pull_chapter()
+                pull_error = None
+            except Exception as e:
+                if f"{type(e).__name__}: {e}" != pull_error:
+                    pull_error = f"{type(e).__name__}: {e}"
+                    log.warning("Couldn't update the chapter, will retry every %ss. %s", SYNC_EVERY, pull_error)
         await asyncio.sleep(SYNC_EVERY)
 
 
@@ -324,9 +367,15 @@ async def poll(job_id: str):
 async def recent():
     with closing(db()) as con:
         rows = con.execute(
-            "SELECT device, question, answer, asked_at FROM outbox ORDER BY id DESC LIMIT 10"
+            "SELECT device, question, answer, paragraphs, asked_at FROM outbox ORDER BY id DESC LIMIT 10"
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [dict(r) | {"paragraphs": json.loads(r["paragraphs"])} for r in rows]
+
+
+@app.get("/chapter")
+async def chapter():
+    """Today's chapter for the phone page, so students can see what it covers and read a cited paragraph."""
+    return {"title": CHAPTER.title, "paragraphs": CHAPTER.paragraphs}
 
 
 @app.get("/status")

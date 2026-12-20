@@ -13,7 +13,8 @@ Snowline Box turns one laptop into an offline tutor for one high-school textbook
 The laptop runs a small AI model and shares its own Wi-Fi.
 Students join on any phone and ask questions in a web page.
 It works wherever students gather with no internet, such as a school, a hostel or a community room.
-Each answer is short, uses only the chapter, and says which paragraph it came from.
+When the chapter covers a question, the short answer uses only the chapter and says which paragraph it came from.
+Any other question gets a short general answer, clearly labelled as not from the chapter.
 Every answered question is saved, and when the laptop gets internet again they go to AWS, where the teacher sees what the class asked.
 On the same AWS page the teacher can set a new chapter each day, and the box downloads it the next time it is online.
 
@@ -38,8 +39,10 @@ flowchart LR
 
 - Each question picks the 3 chapter paragraphs that share the most words with it.
 - A Strands Agents agent running llama3.2:3b in Ollama answers from only those paragraphs, in 2 to 4 sentences for a high school student.
-  A question the chapter doesn't cover gets "That's not in this chapter. I only answer questions about the chapter on Photosynthesis."
-- The phone page names the chapter and says under the question box that answers come only from it, so students know what to ask.
+- If the chapter doesn't cover the question, a second call answers it in general, labelled "General answer, not from the chapter."
+  It knows the chapter's title, and for "what can I ask?" it also gets the chapter's outline, so it suggests real chapter questions.
+- The phone page names the chapter and lists its paragraphs by first sentence, so students can see what it covers.
+  Tapping a cited paragraph opens it, so students can check the answer against the text.
 - The phone page shows which model is answering (`Tutor: <model>`).
 - A queue runs one model call at a time, so a normal laptop copes, and each phone sees "You're number N in line."
   I tested it with 3 questions sent at the same moment.
@@ -73,7 +76,7 @@ A desktop GPU with enough memory keeps the whole model on the GPU.
 - **Strands Agents**, AWS's open-source agent SDK, runs the tutor on the laptop, offline, through its Ollama provider.
 - **API Gateway** (HTTP API) is the single entry point, throttled to 10 requests a second to cap the bill.
 - **Lambda** (Python, arm64, 128 MB) checks the laptop's shared secret before saving a batch.
-  It also serves the teacher page, behind a separate teacher key: the latest 100 questions with the chapter each was about, the most asked words, and a box to set today's chapter.
+  It also serves the teacher page, behind a separate teacher key: the latest 100 questions with the chapter each was about and general answers marked, the most asked words, and a box to set today's chapter.
 - **DynamoDB** stores one item per question, keyed by device and time, so a batch sent twice overwrites itself instead of duplicating.
 - **S3** keeps every raw batch as a JSON file, an exact record of what arrived.
   It also holds today's chapter, which the box fetches with an ETag check, so it downloads it only when it changes.

@@ -32,20 +32,28 @@
   #out:empty { display: none; }
   #out { margin-top: 24px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
   #out.err { border-color: #e2b3b3; background: #fff5f5; }
-  #out p { margin: 0; }
+  #out p { margin: 0; white-space: pre-line; }
   h2 { margin: 36px 0 4px; font-size: 1.15rem; }
-  #recentList { margin: 0; padding: 0; list-style: none; }
-  #recentList li { border-bottom: 1px solid var(--line); }
+  h2 + .hint { margin-top: 0; }
+  #chapterList, #recentList { margin: 0; padding: 0; list-style: none; }
+  #chapterList li, #recentList li { border-bottom: 1px solid var(--line); }
+  #chapterList summary { display: flex; gap: 12px; padding: 12px 0; cursor: pointer; }
+  #chapterList summary::-webkit-details-marker { display: none; }
+  #chapterList .num { flex: none; width: 27px; height: 27px; border-radius: 999px; background: #e3e8ef; color: #44546a; font-size: 14px; font-weight: 700; line-height: 27px; text-align: center; }
+  #chapterList details[open] .num { background: var(--accent); color: #fff; }
+  #chapterList p { margin: -4px 0 12px 39px; }  /* 27px number + 12px gap: lines up with the sentence above */
   #recentList summary { padding: 12px 0; cursor: pointer; }
-  #recentList p { margin: 0 0 12px; }
+  #recentList p { margin: 0 0 12px; white-space: pre-line; }
   .meta { display: block; color: var(--muted); font-size: .9rem; }
-  .src { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: .95rem; }
+  .src { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--muted); font-size: .95rem; }
+  .src .link { display: block; margin: 0; padding: 6px 0; font-size: inherit; text-align: left; }
+  .src .general { padding: 4px 0 0; }
 </style>
 </head>
 <body>
 <main>
   <h1>Snowline Box</h1>
-  <p class="sub" id="sub">Ask a question about today's chapter.</p>
+  <p class="sub" id="sub">Ask about today's chapter, or anything else.</p>
   <p class="status" id="status" hidden><span class="badge" id="badge"></span><span id="synced"></span></p>
   <form id="nameForm" hidden>
     <label for="nickname">First, what should we call you?</label>
@@ -56,12 +64,17 @@
     <p class="who">Asking as <b id="who"></b><button type="button" class="link" id="change">Change</button></p>
     <form id="f">
       <label for="q">Your question</label>
-      <p class="hint" id="qHint">The tutor answers only from this chapter, and shows which paragraph each answer comes from.</p>
-      <textarea id="q" aria-describedby="qHint" maxlength="500" required placeholder="Why do cactus stomata open at night?"></textarea>
+      <p class="hint" id="qHint">Ask anything. When the answer is in the chapter, you'll see which paragraph it comes from.</p>
+      <textarea id="q" aria-describedby="qHint" maxlength="500" required placeholder="Type your question"></textarea>
       <button id="ask" type="submit">Ask</button>
     </form>
     <div id="out" aria-live="polite"></div>
   </div>
+  <section id="chapter" hidden>
+    <h2>In this chapter</h2>
+    <p class="hint">Tap a paragraph to read it.</p>
+    <ol id="chapterList"></ol>
+  </section>
   <section id="recent" hidden>
     <h2>Recent questions</h2>
     <ul id="recentList"></ul>
@@ -72,6 +85,13 @@
   var btn = document.getElementById('ask'), out = document.getElementById('out');
   var nameForm = document.getElementById('nameForm'), nameInput = document.getElementById('nickname');
   var askArea = document.getElementById('askArea'), who = document.getElementById('who');
+
+  function el(tag, text, cls) {
+    var node = document.createElement(tag);
+    if (text) node.textContent = text;
+    if (cls) node.className = cls;
+    return node;
+  }
 
   // Asked once per phone, no login. (Not `name`: that's window.name.)
   var nickname = localStorage.getItem('snowline-nickname') || '';
@@ -98,22 +118,34 @@
     nameInput.focus();
   });
 
+  // The model sometimes answers with a Markdown list: show it as plain lines with bullets.
+  function tidy(text) {
+    return text.replace(/\*\*/g, '').replace(/^[ \t]*[*-][ \t]+/gm, '• ');
+  }
+
+  // An answer has a paragraphs list: the paragraphs it came from, or none for a general answer.
   function show(text, paragraphs, isError) {
     out.className = isError ? 'err' : '';
     out.innerHTML = '';
-    var p = document.createElement('p');
-    p.textContent = text;
-    out.appendChild(p);
-    if (paragraphs && paragraphs.length) {
-      var src = document.createElement('div');
-      src.className = 'src';
-      paragraphs.forEach(function (n) {
-        var line = document.createElement('div');
-        line.textContent = 'From the chapter, paragraph ' + n;
-        src.appendChild(line);
-      });
-      out.appendChild(src);
-    }
+    out.appendChild(el('p', tidy(text)));
+    if (!paragraphs) return;
+    var src = el('div', '', 'src');
+    paragraphs.forEach(function (n) {
+      var cite = el('button', 'From the chapter, paragraph ' + n, 'link');
+      cite.type = 'button';
+      cite.addEventListener('click', function () { openParagraph(n); });
+      src.appendChild(cite);
+    });
+    if (!paragraphs.length) src.appendChild(el('div', 'General answer, not from the chapter.', 'general'));
+    out.appendChild(src);
+  }
+
+  function openParagraph(n) {
+    var item = document.getElementById('p' + n);
+    if (!item) return;
+    item.open = true;
+    item.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    item.querySelector('summary').focus({ preventScroll: true });
   }
 
   var OFFLINE = "Can't reach Snowline Box. Check you're on its Wi-Fi and try again.";
@@ -134,12 +166,37 @@
 
   var statusLine = document.getElementById('status'), badge = document.getElementById('badge');
   var synced = document.getElementById('synced'), sub = document.getElementById('sub');
+  var chapterBox = document.getElementById('chapter'), chapterList = document.getElementById('chapterList');
+  var chapterTitle = null;
+
+  // Each paragraph shows its first sentence; tapping it opens the rest.
+  async function loadChapter() {
+    var c;
+    try { c = await api('/chapter'); } catch (e) { return; }
+    chapterTitle = c.title;
+    sub.textContent = "Today's chapter: ";
+    sub.appendChild(el('b', c.title));
+    q.placeholder = 'Ask about ' + c.title + ', or anything else';
+    chapterList.innerHTML = '';
+    c.paragraphs.forEach(function (text, i) {
+      var parts = text.match(/^(.+?[.!?])\s+([\s\S]+)$/) || [text, text, ''];
+      var li = el('li'), details = el('details'), summary = el('summary');
+      details.id = 'p' + (i + 1);
+      summary.appendChild(el('span', String(i + 1), 'num'));
+      summary.appendChild(el('span', parts[1]));
+      details.appendChild(summary);
+      if (parts[2]) details.appendChild(el('p', parts[2]));
+      li.appendChild(details);
+      chapterList.appendChild(li);
+    });
+    chapterBox.hidden = false;
+  }
 
   // Online means the box reached AWS on its last sync try; the tutor itself never needs internet.
   async function loadStatus() {
     var s;
     try { s = await api('/status'); } catch (e) { return; }
-    if (s.chapter) sub.textContent = "Ask a question about today's chapter: " + s.chapter + '.';
+    if (s.chapter && s.chapter !== chapterTitle) loadChapter();  // first load, or a teacher sent a new one
     badge.textContent = s.online ? 'Online' : 'Offline';
     badge.className = s.online ? 'badge on' : 'badge';
     var parts = ['Last synced: ' + (s.last_synced ? when(s.last_synced) : 'not yet')];
@@ -158,16 +215,11 @@
     try { rows = await api('/recent'); } catch (e) { return; }
     recentList.innerHTML = '';
     rows.forEach(function (row) {
-      var li = document.createElement('li'), details = document.createElement('details');
-      var summary = document.createElement('summary'), meta = document.createElement('span');
-      var answer = document.createElement('p');
-      summary.textContent = row.question;
-      meta.className = 'meta';
-      meta.textContent = row.device + ' · ' + when(row.asked_at);
-      summary.appendChild(meta);
-      answer.textContent = row.answer;
+      var li = el('li'), details = el('details'), summary = el('summary', row.question);
+      var meta = [row.device, when(row.asked_at)].concat(row.paragraphs.length ? [] : ['general answer']);
+      summary.appendChild(el('span', meta.join(' · '), 'meta'));
       details.appendChild(summary);
-      details.appendChild(answer);
+      details.appendChild(el('p', tidy(row.answer)));
       li.appendChild(details);
       recentList.appendChild(li);
     });
