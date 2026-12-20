@@ -149,7 +149,9 @@ def questions() -> dict:
         if len(w) > 2 and w not in STOPWORDS
     )
     latest = [
-        {k: i[k] for k in ("device", "question", "answer", "asked_at")} | {"chapter": i.get("chapter", "")}
+        {k: i[k] for k in ("device", "question", "answer", "asked_at")}
+        # No paragraphs means a general answer, not from the chapter. DynamoDB hands numbers back as Decimal.
+        | {"chapter": i.get("chapter", ""), "paragraphs": [int(p) for p in i["paragraphs"]]}
         for i in items[:100]
     ]
     return respond(200, {"total": len(items), "topics": words.most_common(8), "questions": latest})

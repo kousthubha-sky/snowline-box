@@ -115,6 +115,7 @@ data = json.loads(body)
 assert status == 200 and data["total"] == 3, data
 assert [q["device"] for q in data["questions"]] == ["Mira", "Ravi", "Asha"], data  # newest first
 assert [q["chapter"] for q in data["questions"]] == ["Volcanoes", "", ""], data
+assert data["questions"][0]["paragraphs"] == [2, 4], data  # none would mean a general answer
 assert data["topics"][0] == ["leaves", 2], data["topics"]
 
 # Today's chapter: only the teacher key replaces it; the box (sync secret) and the teacher page read it.

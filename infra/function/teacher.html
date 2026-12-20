@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#1559a8">
 <title>Snowline Box · Teacher view</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>❄</text></svg>">
 <style>
   :root { --ink: #13233a; --muted: #55667b; --line: #d3dce8; --accent: #1559a8; --bg: #eef3f8; }
   * { box-sizing: border-box; }
@@ -20,6 +21,8 @@
   input:focus, textarea:focus { outline: 3px solid rgba(21, 89, 168, .25); border-color: var(--accent); }
   textarea { height: 14rem; resize: vertical; font-size: .95rem; }
   .hint { margin: -4px 0 8px; color: var(--muted); font-size: .95rem; }
+  .hint code { font-size: .9em; }
+  #live { margin-bottom: 16px; }
   #chapterForm label + .hint + textarea { margin-bottom: 16px; }
   #chapterForm button { margin-top: 12px; }
   #view > h2:first-child { margin-top: 0; }
@@ -143,7 +146,8 @@
     if (!data.topics.length) topics.appendChild(el('li', 'Nothing yet', 'empty'));
     data.questions.forEach(function (q) {
       var li = el('li'), details = el('details'), summary = el('summary', q.question);
-      summary.appendChild(el('span', [q.device, when(q.asked_at), q.chapter].filter(Boolean).join(' · '), 'meta'));
+      var meta = [q.device, when(q.asked_at), q.chapter].filter(Boolean).concat(q.paragraphs.length ? [] : ['general answer']);
+      summary.appendChild(el('span', meta.join(' · '), 'meta'));
       details.appendChild(summary);
       details.appendChild(el('p', q.answer));
       li.appendChild(details);
